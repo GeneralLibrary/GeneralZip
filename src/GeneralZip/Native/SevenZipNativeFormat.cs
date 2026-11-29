@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using GeneralZip;
 using GeneralZip.Abstractions;
@@ -63,7 +64,7 @@ public sealed class SevenZipNativeFormat : IArchiveFormat, IPasswordOnlyEncrypti
     }
 }
 
-/// <summary>7z 读取器：列表经 gzp_7z_list_json；条目解压经 gzp_7z_extract（单条目到临时文件）。</summary>
+/// <summary>7z 读取器：列表经 gzp_7z_list_json；条目解压经拉式 FFI 直接流式读取（无临时文件）。</summary>
 internal sealed class SevenZipNativeReader : IArchiveReader
 {
     private readonly Stream _stream;
@@ -115,20 +116,17 @@ internal sealed class SevenZipNativeReader : IArchiveReader
         }
 
         var password = PasswordResolver.Resolve(_options, entry.FullName);
-        var tempFile = Path.Combine(Path.GetTempPath(), $"gzp-{Guid.NewGuid():N}.bin");
+        var passwordLength = password != null ? (uint)(password.Length - 1) : 0;
 
-        var status = GzpNative.gzp_7z_extract(
-            _tempPath!, password, password != null ? (uint)(password.Length - 1) : 0,
-            index, tempFile, null, IntPtr.Zero);
+        var status = GzpNative.gzp_7z_entry_open(
+            _tempPath!, password, passwordLength, (ulong)index, out var handle);
 
         if (status != GzpNative.GzpOk)
         {
-            TryDelete(tempFile);
             throw NativeCall.ToException(status, "7z entry extraction failed", entry.FullName);
         }
 
-        return new FileStream(tempFile, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
-            FileOptions.DeleteOnClose | FileOptions.SequentialScan);
+        return new SevenZipNativeEntryStream(handle, entry.FullName);
     }
 
     public void CopyEntryTo(IArchiveEntry entry, Stream destination, CancellationToken cancellationToken)
@@ -204,23 +202,134 @@ internal sealed class SevenZipNativeReader : IArchiveReader
 }
 
 /// <summary>
-/// 7z 写入器：条目暂存到镜像目录，Finish 时一次性压缩（Rust 核心 per-source 压缩）。
-/// AddStream 的内容同样落暂存文件。
+/// 7z 条目只读流：底层为 Rust 拉式句柄，按需解压，不落任何临时文件。
+/// 不支持 Seek；Dispose 关闭句柄并等待解码线程退出（可安全早于 EOF）。
+/// </summary>
+internal sealed class SevenZipNativeEntryStream : Stream
+{
+    private const int BufferSize = 65536;
+
+    private IntPtr _handle;
+    private IntPtr _buffer;
+    private readonly string _entryName;
+    private bool _disposed;
+
+    public SevenZipNativeEntryStream(IntPtr handle, string entryName)
+    {
+        _handle = handle;
+        _entryName = entryName;
+        _buffer = Marshal.AllocHGlobal(BufferSize);
+    }
+
+    public override bool CanRead => !_disposed;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        if (buffer == null) throw new ArgumentNullException(nameof(buffer));
+        if (offset < 0 || count < 0 || offset + count > buffer.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count));
+        }
+
+        if (_disposed) throw new ObjectDisposedException(nameof(SevenZipNativeEntryStream));
+        if (count == 0) return 0;
+
+        var want = (uint)Math.Min(count, BufferSize);
+        var status = GzpNative.gzp_7z_entry_read(_handle, _buffer, want, out var read);
+        if (status != GzpNative.GzpOk)
+        {
+            throw NativeCall.ToException(status, "7z entry read failed", _entryName);
+        }
+
+        if (read > 0)
+        {
+            Marshal.Copy(_buffer, buffer, offset, (int)read);
+        }
+
+        return (int)read;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_disposed)
+        {
+            _disposed = true;
+            var handle = _handle;
+            _handle = IntPtr.Zero;
+            if (handle != IntPtr.Zero)
+            {
+                GzpNative.gzp_7z_entry_close(handle);
+            }
+
+            if (_buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_buffer);
+                _buffer = IntPtr.Zero;
+            }
+        }
+
+        base.Dispose(disposing);
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
+/// <summary>
+/// 7z 写入器：条目经原生写入器生命周期增量编码（Rust 直接经回调拉取 C# 源流），
+/// 不再建立逐条目镜像暂存目录；成品先落单个临时 .7z（sevenz-rust2 需要可寻址目标），
+/// Finish 时回拷到调用方输出流。
 /// </summary>
 internal sealed class SevenZipNativeWriter : IArchiveWriter
 {
+    private static readonly GzpNative.Gzp7zReadCallback EntryReadCallback = OnEntryRead;
+    private static readonly DateTimeOffset UnixEpoch = new(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly Stream _output;
     private readonly ArchiveWriteOptions _options;
-    private readonly string _stagingDir;
-    private readonly List<string> _sources = new();
+    private readonly string _tempPath;
+    private readonly HashSet<string> _entryNames = new(StringComparer.Ordinal);
+    private IntPtr _handle;
+    private long _entryCount;
     private bool _finished;
+    private bool _failed;
 
     public SevenZipNativeWriter(Stream output, ArchiveWriteOptions options)
     {
         _output = output;
         _options = options;
-        _stagingDir = Path.Combine(Path.GetTempPath(), $"gzp-stage-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_stagingDir);
+        _tempPath = Path.Combine(Path.GetTempPath(), $"gzp-7z-{Guid.NewGuid():N}.tmp");
+
+        var password = GzpNative.PasswordBytes(options.Password);
+        var status = GzpNative.gzp_7z_writer_open(
+            _tempPath, password, password != null ? (uint)(password.Length - 1) : 0,
+            options.EncryptSevenZipHeader ? 1 : 0, out _handle);
+
+        if (status != GzpNative.GzpOk)
+        {
+            _handle = IntPtr.Zero;
+            TryDelete(_tempPath);
+            throw NativeCall.ToException(status, "7z writer creation failed");
+        }
     }
 
     public ArchiveFormatInfo Info { get; } = new(
@@ -232,32 +341,54 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
 
     public void AddDirectoryEntry(string entryName, ArchiveEntryMetadata metadata)
     {
-        var name = Normalize(entryName).TrimEnd('/');
-        var dir = Path.Combine(_stagingDir, ToOsPath(name));
-        Directory.CreateDirectory(dir);
-        MarkSourceRoots(dir);
+        var name = Normalize(entryName).TrimEnd('/') + "/";
+        AddParentDirectories(name);
+        EnsureDirectoryEntry(name, ToUnixSeconds(metadata.LastWriteTime));
     }
 
     public void AddEntry(string entryName, Stream content, ArchiveEntryMetadata metadata, CancellationToken cancellationToken)
     {
-        var name = Normalize(entryName);
-        var osPath = ToOsPath(name);
-        var target = Path.Combine(_stagingDir, osPath);
-        var parent = Path.GetDirectoryName(target);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        if (content == null) throw new ArgumentNullException(nameof(content));
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureOpen();
 
-        using (var file = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None))
+        var name = Normalize(entryName);
+        if (name.EndsWith("/", StringComparison.Ordinal))
         {
-            var buffer = new byte[81920];
-            int read;
-            while ((read = content.Read(buffer, 0, buffer.Length)) > 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                file.Write(buffer, 0, read);
-            }
+            AddDirectoryEntry(name, metadata);
+            return;
         }
 
-        MarkSourceRoots(target);
+        AddParentDirectories(name);
+
+        var mtime = ToUnixSeconds(metadata.LastWriteTime);
+        var context = new EntryReadContext(content, cancellationToken);
+        var gcHandle = GCHandle.Alloc(context);
+        try
+        {
+            var status = GzpNative.gzp_7z_writer_add(
+                _handle, name, 0, mtime.unixSeconds, mtime.hasValue ? 1 : 0,
+                EntryReadCallback, GCHandle.ToIntPtr(gcHandle));
+
+            if (context.Error != null)
+            {
+                _failed = true;
+                ExceptionDispatchInfo.Capture(context.Error).Throw();
+            }
+
+            if (status != GzpNative.GzpOk)
+            {
+                _failed = true;
+                throw NativeCall.ToException(status, $"7z entry write failed: {name}", name);
+            }
+
+            _entryCount++;
+            _entryNames.Add(name);
+        }
+        finally
+        {
+            gcHandle.Free();
+        }
     }
 
     public void Finish(CancellationToken cancellationToken)
@@ -265,22 +396,28 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
         if (_finished) return;
         _finished = true;
 
-        if (_sources.Count == 0)
+        if (_failed)
         {
+            CloseHandle();
+            TryDelete(_tempPath);
+            throw new ArchiveException("7z writer is in a failed state; the archive was discarded");
+        }
+
+        if (_entryCount == 0)
+        {
+            CloseHandle();
+            TryDelete(_tempPath);
             throw new InvalidOperationException("A 7z archive requires at least one entry");
         }
 
-        // 原生核心按路径产出归档；为避免与门面持有的输出流争锁，先写临时文件再回拷
-        var produced = Path.Combine(_stagingDir, "produced.7z");
-        // 手工构造 JSON 字符串数组（避免 JsonSerializer 反射 → AOT/Trim 兼容）
-        var parts = _sources.Select(s0 => System.Text.Json.JsonEncodedText.Encode(s0).ToString());
-        var sourcesJson = "[" + string.Join(",", parts.Select(p0 => '"' + p0 + '"')) + "]";
-        var password = GzpNative.PasswordBytes(_options.Password);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        var status = GzpNative.gzp_7z_compress(sourcesJson, produced, password,
-            password != null ? (uint)(password.Length - 1) : 0, null, IntPtr.Zero);
+        var status = GzpNative.gzp_7z_writer_finish(_handle);
+        CloseHandle();
+
         if (status != GzpNative.GzpOk)
         {
+            TryDelete(_tempPath);
             throw NativeCall.ToException(status, "7z compression failed");
         }
 
@@ -291,18 +428,20 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
                 _output.Position = 0;
             }
 
-            using var producedStream = File.OpenRead(produced);
-            producedStream.CopyTo(_output, 65536);
-            if (_output.CanSeek)
+            using (var produced = File.OpenRead(_tempPath))
             {
-                _output.SetLength(producedStream.Length);
+                produced.CopyTo(_output, 65536);
+                if (_output.CanSeek)
+                {
+                    _output.SetLength(produced.Length);
+                }
             }
 
             _output.Flush();
         }
         finally
         {
-            try { File.Delete(produced); } catch { /* 清理失败忽略 */ }
+            TryDelete(_tempPath);
         }
     }
 
@@ -312,16 +451,67 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
         return Task.CompletedTask;
     }
 
-    private void MarkSourceRoots(string addedPath)
+    /// <summary>补齐缺失的父目录占位条目（与旧镜像暂存目录经核心展开得到的结果一致）。</summary>
+    private void AddParentDirectories(string normalizedName)
     {
-        // 一级条目作为压缩源（相对名由核心按 source 末段推导，与暂存目录结构一致）
-        var relative = addedPath.Substring(_stagingDir.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var root = relative.Split(new[] { '/', '\\' }, 2)[0];
-        var source = Path.Combine(_stagingDir, root);
-        if (!_sources.Contains(source, StringComparer.OrdinalIgnoreCase))
+        var trimmed = normalizedName.TrimEnd('/');
+        if (trimmed.Length == 0) return;
+
+        var parts = trimmed.Split('/');
+        var prefix = string.Empty;
+        for (var i = 0; i < parts.Length - 1; i++)
         {
-            _sources.Add(source);
+            prefix += parts[i] + "/";
+            EnsureDirectoryEntry(prefix, ToUnixSeconds(DateTimeOffset.Now));
         }
+    }
+
+    private void EnsureDirectoryEntry(string name, (long unixSeconds, bool hasValue) mtime)
+    {
+        if (_entryNames.Contains(name)) return;
+        EnsureOpen();
+
+        var status = GzpNative.gzp_7z_writer_add(
+            _handle, name, 1, mtime.unixSeconds, mtime.hasValue ? 1 : 0, null, IntPtr.Zero);
+
+        if (status != GzpNative.GzpOk)
+        {
+            _failed = true;
+            throw NativeCall.ToException(status, $"7z directory entry write failed: {name}", name);
+        }
+
+        _entryCount++;
+        _entryNames.Add(name);
+    }
+
+    private void EnsureOpen()
+    {
+        if (_handle == IntPtr.Zero)
+        {
+            throw new ObjectDisposedException(nameof(SevenZipNativeWriter));
+        }
+
+        if (_failed)
+        {
+            throw new ArchiveException("7z writer is in a failed state; the archive was discarded");
+        }
+    }
+
+    private void CloseHandle()
+    {
+        var handle = _handle;
+        _handle = IntPtr.Zero;
+        if (handle != IntPtr.Zero)
+        {
+            GzpNative.gzp_7z_writer_close(handle);
+        }
+    }
+
+    private static (long unixSeconds, bool hasValue) ToUnixSeconds(DateTimeOffset? value)
+    {
+        if (value == null) return (0, false);
+        var seconds = (long)Math.Floor((value.Value.ToUniversalTime() - UnixEpoch).TotalSeconds);
+        return (seconds, true);
     }
 
     private static string Normalize(string name)
@@ -332,7 +522,52 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
         return n;
     }
 
-    private static string ToOsPath(string entryName) => entryName.Replace('/', Path.DirectorySeparatorChar);
+    private static int OnEntryRead(IntPtr buffer, uint capacity, IntPtr userData)
+    {
+        var context = (EntryReadContext?)GCHandle.FromIntPtr(userData).Target;
+        if (context == null) return -1;
+
+        try
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var want = (int)Math.Min(capacity, (uint)context.Buffer.Length);
+            var read = context.Content.Read(context.Buffer, 0, want);
+            if (read > 0)
+            {
+                Marshal.Copy(context.Buffer, 0, buffer, read);
+            }
+
+            return read;
+        }
+        catch (Exception ex)
+        {
+            context.Error ??= ex;
+            return -1;
+        }
+    }
+
+    private sealed class EntryReadContext
+    {
+        public EntryReadContext(Stream content, CancellationToken cancellationToken)
+        {
+            Content = content;
+            CancellationToken = cancellationToken;
+            Buffer = new byte[65536];
+        }
+
+        public Stream Content { get; }
+
+        public CancellationToken CancellationToken { get; }
+
+        public byte[] Buffer { get; }
+
+        public Exception? Error { get; set; }
+    }
+
+    internal static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { /* 清理失败忽略 */ }
+    }
 
     public ValueTask DisposeAsync()
     {
@@ -342,16 +577,7 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
 
     public void Dispose()
     {
-        try
-        {
-            if (Directory.Exists(_stagingDir))
-            {
-                Directory.Delete(_stagingDir, recursive: true);
-            }
-        }
-        catch
-        {
-            // 暂存清理失败忽略
-        }
+        CloseHandle();
+        TryDelete(_tempPath);
     }
 }

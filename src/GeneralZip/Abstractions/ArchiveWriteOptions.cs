@@ -99,6 +99,13 @@ public sealed class ArchiveWriteOptions
     /// </summary>
     public bool AllowWeakZipCrypto { get; set; }
 
+    /// <summary>
+    /// 7z 头部（文件名）是否随内容一并加密，默认 true。仅在设置了
+    /// <see cref="Password"/>（内容加密）时生效；置为 false 时条目内容仍为 AES-256，
+    /// 但文件名/目录结构可以无口令列出。其它格式忽略。
+    /// </summary>
+    public bool EncryptSevenZipHeader { get; set; } = true;
+
     internal ArchiveWriteOptions CloneForFormat() => new()
     {
         Level = Level,
@@ -116,6 +123,7 @@ public sealed class ArchiveWriteOptions
         DefaultLastWriteTime = DefaultLastWriteTime,
         Progress = Progress,
         AllowWeakZipCrypto = AllowWeakZipCrypto,
+        EncryptSevenZipHeader = EncryptSevenZipHeader,
     };
 
     internal IEncryptionProvider? ResolveProvider(GeneralZipEncryptionRegistry registry)

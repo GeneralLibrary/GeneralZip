@@ -82,6 +82,40 @@ internal static class GzpNative
         string path, byte[]? password, uint passwordLength,
         [MarshalAs(UnmanagedType.FunctionPtr)] ProgressCallbackStd? progress, IntPtr userData);
 
+    // ---------- 7z 增量写入（生命周期 + 拉式条目回调） ----------
+
+    /// <summary>条目的拉式读取回调：填充 buffer（≤capacity），返回字节数；0 = EOF；负数 = 失败。</summary>
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    public delegate int Gzp7zReadCallback(IntPtr buffer, uint capacity, IntPtr userData);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_writer_open(
+        string destination, byte[]? password, uint passwordLength, int encryptHeader, out IntPtr handle);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_writer_add(
+        IntPtr handle, string name, int isDirectory, long mtimeUnixSeconds, int hasMtime,
+        [MarshalAs(UnmanagedType.FunctionPtr)] Gzp7zReadCallback? readCallback, IntPtr userData);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_writer_finish(IntPtr handle);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_writer_close(IntPtr handle);
+
+    // ---------- 7z 条目拉式读取（无临时文件） ----------
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_entry_open(
+        string path, byte[]? password, uint passwordLength, ulong index, out IntPtr handle);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_entry_read(
+        IntPtr handle, IntPtr buffer, uint capacity, out uint read);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
+    public static extern int gzp_7z_entry_close(IntPtr handle);
+
     // ---------- RAR（核心具备 rar 能力时可用） ----------
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
