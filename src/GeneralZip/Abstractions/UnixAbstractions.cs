@@ -19,7 +19,8 @@ public interface IUnixEntry
 
 /// <summary>
 /// 符号链接写入能力（可选接口）：ZIP（S_IFLNK 条目 + Unix ExternalAttributes）与
-/// TAR（typeflag '2' + linkname）实现。门面 <see cref="GeneralZipWriter.AddSymlink"/> 依此分派。
+/// TAR（typeflag '2' + linkname）实现。门面
+/// <see cref="GeneralZipWriter.AddSymlink(string, string, DateTimeOffset?)"/> 依此分派。
 /// </summary>
 public interface IArchiveSymlinkWriter
 {

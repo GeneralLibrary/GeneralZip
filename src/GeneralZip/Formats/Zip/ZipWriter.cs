@@ -139,11 +139,12 @@ internal sealed class ZipWriter : IArchiveWriter, IArchiveSymlinkWriter
 
         ZipTime.ToDos(metadata.LastWriteTime ?? DateTimeOffset.Now, out var dosTime, out var dosDate);
 
-        // 加密计划（需要真实压缩方法与 DOS 时间）
+        // 加密计划（需要真实压缩方法与 DOS 时间）。条目级算法（混合算法重写）优先于写入选项。
+        var encryption = ResolveEncryption(metadata, name);
         EntryEncryptionPlan? plan = null;
-        if (_encryption != null)
+        if (encryption != null)
         {
-            plan = _encryption.PrepareWrite(new EncryptionWriteContext(
+            plan = encryption.PrepareWrite(new EncryptionWriteContext(
                 _options.Password, name, crc32: null, plainSize: metadata.Size, method, dosTime,
                 _options.KdfIterations, _options.ResolveKdf(_encryptionRegistry), _recipientPublicKey));
         }
@@ -213,9 +214,10 @@ internal sealed class ZipWriter : IArchiveWriter, IArchiveSymlinkWriter
         ZipTime.ToDos(metadata.LastWriteTime ?? DateTimeOffset.Now, out var dosTime, out var dosDate);
 
         EntryEncryptionPlan? plan = null;
-        if (_encryption != null)
+        var encryption = ResolveEncryption(metadata, name);
+        if (encryption != null)
         {
-            plan = _encryption.PrepareWrite(new EncryptionWriteContext(
+            plan = encryption.PrepareWrite(new EncryptionWriteContext(
                 _options.Password, name, crc32: null, plainSize: metadata.Size, method, dosTime,
                 _options.KdfIterations, _options.ResolveKdf(_encryptionRegistry), _recipientPublicKey));
         }
@@ -648,6 +650,47 @@ internal sealed class ZipWriter : IArchiveWriter, IArchiveSymlinkWriter
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// 解析条目实际使用的加密算法：<see cref="ArchiveEntryMetadata.EncryptionAlgorithm"/> 优先
+    /// （逐条目算法保留 / 显式混合算法归档），否则退回写入选项的全局算法。
+    /// </summary>
+    private IEncryptionProvider? ResolveEncryption(ArchiveEntryMetadata metadata, string entryName)
+    {
+        var algorithmId = metadata.EncryptionAlgorithm;
+        if (algorithmId != null && algorithmId.Length == 0)
+        {
+            return null; // 显式明文条目
+        }
+
+        if (string.IsNullOrEmpty(algorithmId))
+        {
+            return _encryption;
+        }
+
+        var provider = _encryptionRegistry.Find(algorithmId)
+                       ?? throw new UnsupportedFormatException(
+                           $"Unregistered encryption algorithm: {algorithmId}", entryName);
+
+        if (!provider.SupportsWrite)
+        {
+            throw new NotSupportedException($"Encryption algorithm {provider.AlgorithmId} does not support writing");
+        }
+
+        if (provider.AlgorithmId == "ZipCrypto" && !_options.AllowWeakZipCrypto)
+        {
+            throw new NotSupportedException(
+                "ZipCrypto is weak encryption and writing is disabled by default. Set options.AllowWeakZipCrypto = true to enable it explicitly (legacy interop scenarios only).");
+        }
+
+        if (_options.Password == null && provider is not IPasswordlessWriteProvider)
+        {
+            throw new ArgumentException(
+                $"Algorithm {provider.AlgorithmId} requires a password (options.Password)", "options");
+        }
+
+        return provider;
     }
 
     private static ushort MapMethod(ZipCompressionMethodChoice choice) => choice switch

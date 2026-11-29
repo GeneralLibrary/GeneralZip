@@ -11,7 +11,7 @@ namespace GeneralZip.Native;
 /// <summary>
 /// 7z 格式提供者（经 Rust 原生核心）。读写均支持；加密为 7z 标准 AES-256。
 /// </summary>
-public sealed class SevenZipNativeFormat : IArchiveFormat
+public sealed class SevenZipNativeFormat : IArchiveFormat, IPasswordOnlyEncryptionFormat
 {
     internal SevenZipNativeFormat() { }
 
@@ -70,7 +70,6 @@ internal sealed class SevenZipNativeReader : IArchiveReader
     private readonly ArchiveOpenOptions _options;
     private readonly string? _tempPath;
     private List<NativeEntryView>? _entries;
-    private List<IArchiveEntry>? _entryViews;
 
     public SevenZipNativeReader(Stream stream, ArchiveOpenOptions options)
     {

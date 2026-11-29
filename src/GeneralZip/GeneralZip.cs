@@ -10,7 +10,7 @@ namespace GeneralZip;
 /// <summary>
 /// 静态门面入口（与组件同名，零初始化：内置格式/加密算法与原生能力均在首次使用时隐式装配）。
 /// <para>
-/// 直接使用一行式 API（<see cref="CompressAsync"/>/<see cref="ExtractAsync"/> 等），
+/// 直接使用一行式 API（<c>CompressAsync</c> / <c>ExtractAsync</c> 等），
 /// 需要事件与精细控制时使用 <see cref="GeneralZipReader"/> / <see cref="GeneralZipWriter"/>。
 /// </para>
 /// <code>
@@ -144,6 +144,8 @@ public static class GeneralZip
     /// <param name="output">归档输出流（保持打开，由调用方处置）。</param>
     /// <param name="formatName">格式名（如 "ZIP"、"GZIP"）。</param>
     /// <param name="entryName">条目名；null 为 "content"。</param>
+    /// <param name="configure">写入选项（压缩等级、加密等）；null 为默认。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
     public static void Compress(
         Stream source,
         Stream output,
@@ -334,8 +336,28 @@ public static class GeneralZip
             cancellationToken,
             targetArchive: targetArchive);
 
-    private static Action<ArchiveOpenOptions>? PasswordFromWriteOptions(Action<ArchiveWriteOptions>? configure)
+    /// <summary>
+    /// 混合算法归档重写时选择写入选项的"全局默认算法"（所有条目都会用条目级算法覆盖它）。
+    /// 优先级确定性排序：WinZip AES-256 &gt; SM4-GM &gt; SM2-GM &gt; 其它已注册算法 &gt; ZipCrypto（弱）。
+    /// </summary>
+    private static string ChooseStrongestAlgorithm(IEnumerable<string> algorithms)
     {
+        static int Rank(string id) => id.ToUpperInvariant() switch
+        {
+            "WINZIPAES256" => 0,
+            "SM4-GM" => 1,
+            "SM2-GM" => 2,
+            "ZIPCRYPTO" => 4,
+            _ => 3,
+        };
+
+        return algorithms
+            .OrderBy(Rank)
+            .ThenBy(id => id, StringComparer.OrdinalIgnoreCase)
+            .First();
+    }
+
+    private static Action<ArchiveOpenOptions>? PasswordFromWriteOptions(Action<ArchiveWriteOptions>? configure)    {
         if (configure == null)
         {
             return null;
@@ -367,9 +389,18 @@ public static class GeneralZip
 
         var target = replaceOriginal ? sourceArchive : targetArchive
                      ?? throw new ArgumentNullException(nameof(targetArchive));
+
+        // 分卷归档（x.zip.001/002/...）重写：读出走 MultiVolumeStream，写回保持原分卷大小。
+        // 只有单卷（.001 无后续卷）时按普通单文件归档处理。
+        long inheritedVolumeSize = 0;
         if (replaceOriginal && Internal.VolumeSplitStream.IsFirstVolumePath(sourceArchive))
         {
-            throw new NotSupportedException("Append and Remove do not support in-place rewriting of split ZIP archives");
+            var volumes = Internal.SplitVolumeLocator.Resolve(sourceArchive);
+            if (volumes is { Count: > 1 })
+            {
+                // 非末卷均为满卷，卷大小 = 首卷字节数
+                inheritedVolumeSize = new FileInfo(volumes[0]).Length;
+            }
         }
 
         string? configuredReadPassword = null;
@@ -384,10 +415,13 @@ public static class GeneralZip
         // 追加/删除保持源格式；转换（replaceOriginal=false）由目标路径扩展名推断目标格式
         var formatName = replaceOriginal ? reader.Format.Name : null;
 
-        // 追加加密归档的安全默认：给了口令但未指定算法时，继承源归档的加密算法，
+        // 追加/删除加密归档的安全默认：给了口令但未指定算法时，继承源归档的加密算法，
         // 避免"口令仅用于读取、产物静默变成明文"的坑。
+        // 混合算法（同一条目集里出现多种算法）改为逐条目保留原算法，不做静默统一。
         string? inheritedAlgorithm = null;
         string? inheritedPassword = null;
+        var preservePerEntryEncryption = false;
+        var sourceUsesSm2 = false;
         if (inheritEncryption)
         {
             var probe = new ArchiveWriteOptions();
@@ -403,14 +437,32 @@ public static class GeneralZip
                     }
                 }
 
-                if (algorithms.Count > 1)
-                    throw new NotSupportedException("Cannot safely rewrite an archive containing multiple encryption algorithms");
-                inheritedAlgorithm = algorithms.SingleOrDefault();
                 inheritedPassword = probe.Password ?? configuredReadPassword;
-                if (inheritedAlgorithm != null && inheritedPassword == null)
+
+                if (algorithms.Count > 1)
+                {
+                    // 混合算法：ZIP 支持条目级算法，逐条目原样保留（含明文条目保持明文）。
+                    // 写入选项仍需一个"全局默认算法"以满足写入口校验（所有条目都会覆盖它）。
+                    preservePerEntryEncryption = true;
+                    inheritedAlgorithm = ChooseStrongestAlgorithm(algorithms);
+                    sourceUsesSm2 = algorithms.Contains("SM2-GM");
+                }
+                else
+                {
+                    inheritedAlgorithm = algorithms.SingleOrDefault();
+                }
+
+                if ((preservePerEntryEncryption || inheritedAlgorithm != null) && inheritedPassword == null)
+                {
                     throw new InvalidOperationException("Rewriting encrypted archives requires a password for re-encryption");
+                }
             }
         }
+
+        // 口令即加密的格式（7z）：源归档需要用口令打开时，重写默认沿用同口令以保持加密，
+        // 避免 rm/append 把加密归档静默变成明文。
+        var carryPasswordOnlyEncryption =
+            reader.Format is IPasswordOnlyEncryptionFormat && configuredReadPassword != null;
 
         // 临时文件保留源名后缀（复合扩展名 ".tar.gz" 可被 DetectByExtension 正确推断）
         var finalPath = Path.GetFullPath(target);
@@ -420,6 +472,28 @@ public static class GeneralZip
             using (var writer = GeneralZipWriter.CreateNew(tempPath, o =>
                    {
                        writeConfigure?.Invoke(o);
+
+                       // 分卷归档重写：未显式指定时沿用源归档的卷大小
+                       if (o.VolumeSize <= 0 && inheritedVolumeSize > 0)
+                       {
+                           o.VolumeSize = inheritedVolumeSize;
+                       }
+
+                       if (carryPasswordOnlyEncryption && o.Password == null && o.EncryptionAlgorithm == null)
+                       {
+                           o.Password = configuredReadPassword;
+                       }
+
+                       if (preservePerEntryEncryption)
+                       {
+                           o.Password ??= inheritedPassword;
+                           if (sourceUsesSm2 && o.RecipientPublicKey == null && o.Password != null)
+                           {
+                               // 读侧口令即 SM2 私钥；写侧需要其公钥作为信封接收方
+                               o.RecipientPublicKey = Cryptography.Sm2KeyPair.FromPrivateKeyHex(o.Password).PublicKeyHex;
+                           }
+                       }
+
                        if (inheritedAlgorithm != null && o.EncryptionAlgorithm == null && o.EncryptionProvider == null)
                        {
                            o.EncryptionAlgorithm = inheritedAlgorithm;
@@ -432,18 +506,100 @@ public static class GeneralZip
                        }
                    }, formatName))
             {
-                Repack.CopyEntries(reader, writer, keepEntry, cancellationToken);
+                Repack.CopyEntries(reader, writer, keepEntry, cancellationToken, preservePerEntryEncryption);
                 populate?.Invoke(writer);
                 await writer.FinishAsync(cancellationToken).ConfigureAwait(false);
             }
 
             // 覆盖原文件前先关闭源归档句柄（FileShare.Read 下 Move-overwrite 会失败）
             reader.Dispose();
-            Repack.MoveOverwrite(tempPath, finalPath);
+            if (inheritedVolumeSize > 0)
+            {
+                MoveSplitVolumeSet(tempPath, finalPath);
+            }
+            else
+            {
+                Repack.MoveOverwrite(tempPath, finalPath);
+            }
         }
         finally
         {
             try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* 清理失败忽略 */ }
+            DeleteVolumeSet(tempPath); // 分卷重写失败时清理临时卷
+        }
+    }
+
+    /// <summary>
+    /// 把分卷写入器产出的临时卷集（tempPath.001/002/…）搬成目标卷集（finalPath、finalBase.002/…），
+    /// 并删除目标位置多余的旧卷（新卷数少于旧卷数时）。
+    /// </summary>
+    private static void MoveSplitVolumeSet(string producedBasePath, string finalFirstVolumePath)
+    {
+        var produced = EnumerateVolumes(producedBasePath);
+        if (produced.Count == 0)
+        {
+            throw new IOException($"Split rewrite produced no volume files for {producedBasePath}");
+        }
+
+        var finalMatch = Internal.SplitVolumeLocator.MatchVolumeName(finalFirstVolumePath)
+                         ?? throw new NotSupportedException(
+                             $"Split archives must be named <name>.NNN (for example x.zip.001): {finalFirstVolumePath}");
+        var finalBase = finalMatch.basePath;
+        var pad = finalMatch.pad;
+
+        for (var i = 0; i < produced.Count; i++)
+        {
+            var destination = i == 0
+                ? finalFirstVolumePath
+                : $"{finalBase}.{(i + 1).ToString($"D{pad}", System.Globalization.CultureInfo.InvariantCulture)}";
+            Repack.MoveOverwrite(produced[i].path, destination);
+        }
+
+        // 新卷数少于旧卷数：删掉残留的旧卷，避免读取端拼进旧数据
+        foreach (var volume in EnumerateVolumes(finalBase))
+        {
+            if (volume.number > produced.Count)
+            {
+                try { File.Delete(volume.path); } catch { /* 删除失败忽略 */ }
+            }
+        }
+    }
+
+    /// <summary>枚举某一基名下的分卷（base.NNN，按卷号排序）。</summary>
+    private static List<(int number, string path)> EnumerateVolumes(string basePath)
+    {
+        var full = Path.GetFullPath(basePath);
+        var directory = Path.GetDirectoryName(full) ?? ".";
+        var pattern = Path.GetFileName(full) + ".*";
+        var result = new List<(int number, string path)>();
+        if (!Directory.Exists(directory))
+        {
+            return result;
+        }
+
+        foreach (var path in Directory.EnumerateFiles(directory, pattern))
+        {
+            var match = Internal.SplitVolumeLocator.MatchVolumeName(path);
+            if (match == null)
+            {
+                continue;
+            }
+
+            if (string.Equals(match.Value.basePath, full, Internal.SplitVolumeLocator.PathComparison))
+            {
+                result.Add((match.Value.number, path));
+            }
+        }
+
+        result.Sort((a, b) => a.number.CompareTo(b.number));
+        return result;
+    }
+
+    private static void DeleteVolumeSet(string basePath)
+    {
+        foreach (var volume in EnumerateVolumes(basePath))
+        {
+            try { File.Delete(volume.path); } catch { /* 清理失败忽略 */ }
         }
     }
 }

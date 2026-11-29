@@ -149,7 +149,9 @@ public sealed class GeneralZipWriter : IDisposable, IAsyncDisposable
         }
 
         // 只给口令、不给算法同样属于静默失效：没有任何加密会被执行。
-        if (options.EncryptionAlgorithm == null && options.EncryptionProvider == null && options.Password != null)
+        // 例外：7z 这类"口令即加密"的格式（IPasswordOnlyEncryptionFormat）没有算法标识。
+        if (options.EncryptionAlgorithm == null && options.EncryptionProvider == null && options.Password != null
+            && format is not IPasswordOnlyEncryptionFormat)
         {
             throw new ArgumentException(
                 "A password was supplied but no encryption algorithm was selected, so nothing would be encrypted. " +

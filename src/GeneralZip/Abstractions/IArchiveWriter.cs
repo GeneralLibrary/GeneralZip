@@ -50,6 +50,17 @@ public sealed class ArchiveEntryMetadata
     /// <summary>归档内不可见的外部源路径（供实现优化，如原生核心直接落盘文件）；门面层设置。</summary>
     public string? SourcePath { get; set; }
 
+    /// <summary>
+    /// 条目级加密算法标识：null = 使用 <see cref="ArchiveWriteOptions.EncryptionAlgorithm"/>；
+    /// 空字符串 = 该条目**明文写入**（即使写入选项要求加密）；其它值为注册表中的算法 id。
+    /// <para>
+    /// 仅"逐条目独立加密"的格式（ZIP）支持；其它格式忽略该值。
+    /// 用于把包含多种加密算法（或加密 + 明文混合）的归档原样重写（Append/Remove 的逐条目算法保留），
+    /// 也可用于显式构造混合算法归档。口令仍取自写入选项（所有条目共用）。
+    /// </para>
+    /// </summary>
+    public string? EncryptionAlgorithm { get; set; }
+
     /// <summary>深拷贝（调用方可继续复用原对象）。</summary>
     public ArchiveEntryMetadata Clone() => new()
     {
@@ -59,5 +70,6 @@ public sealed class ArchiveEntryMetadata
         Comment = Comment,
         UnixMode = UnixMode,
         SourcePath = SourcePath,
+        EncryptionAlgorithm = EncryptionAlgorithm,
     };
 }

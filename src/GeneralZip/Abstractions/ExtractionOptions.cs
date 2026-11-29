@@ -15,7 +15,7 @@ public enum OverwritePolicy
     /// <summary>跳过该条目。</summary>
     Skip = 2,
 
-    /// <summary>触发 <see cref="Events.OverwriteQueryEventArgs"/> 事件由调用方决定。</summary>
+    /// <summary>触发 <see cref="global::GeneralZip.OverwriteQueryEventArgs"/> 事件由调用方决定。</summary>
     Ask = 3,
 
     /// <summary>自动重命名（name (2).ext 形式）。</summary>
@@ -42,7 +42,7 @@ public enum ErrorPolicy
     /// <summary>记录并跳过出错条目，继续其余条目。</summary>
     SkipAll = 1,
 
-    /// <summary>触发 <see cref="Events.ArchiveErrorEventArgs"/> 事件，由处理器决定重试/跳过/中止。</summary>
+    /// <summary>触发 <see cref="global::GeneralZip.ArchiveErrorEventArgs"/> 事件，由处理器决定重试/跳过/中止。</summary>
     RaiseEvent = 2,
 }
 

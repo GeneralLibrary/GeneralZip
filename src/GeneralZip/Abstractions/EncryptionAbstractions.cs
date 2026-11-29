@@ -133,3 +133,16 @@ public interface IEncryptionProvider
     /// <exception cref="InvalidPasswordException">口令校验失败。</exception>
     Stream OpenRead(Stream cipherSource, EncryptionReadContext context);
 }
+
+/// <summary>
+/// "口令即加密"的格式标记接口：这类格式的加密开关就是口令本身，没有算法标识
+/// （如 7z：设置 <see cref="ArchiveWriteOptions.Password"/> 即启用内容 AES-256）。
+/// <para>
+/// ZIP 等"算法 + 口令"式格式不实现本接口——只给口令而不给算法会被
+/// <see cref="GeneralZipWriter"/> 拒绝，避免静默写出明文归档。
+/// </para>
+/// </summary>
+public interface IPasswordOnlyEncryptionFormat
+{
+}
+

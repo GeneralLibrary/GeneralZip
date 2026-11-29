@@ -101,7 +101,7 @@ public class ParallelTests : IDisposable
         {
             var result = r.ExtractToDirectory(outDir, new ExtractionOptions { MaxDegreeOfParallelism = 3 });
             Assert.Equal(6, result.ProcessedCount);
-            Assert.Equal(0, result.Failures.Count);
+            Assert.Empty(result.Failures);
         }
 
         // 每个文件都能按原样读回（大小一致）
@@ -128,7 +128,7 @@ public class ParallelTests : IDisposable
 
         using var r = GeneralZipReader.Open(zip);
         var parallel = r.TestAll(new ExtractionOptions { MaxDegreeOfParallelism = 3 });
-        Assert.Equal(0, parallel.Failures.Count);
+        Assert.Empty(parallel.Failures);
         Assert.Equal(8, parallel.ProcessedCount);
     }
 

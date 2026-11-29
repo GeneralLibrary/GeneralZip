@@ -12,12 +12,19 @@ namespace GeneralZip;
 /// </summary>
 internal static class Repack
 {
-    /// <summary>把 reader 的全部条目（满足 keepEntry 的）复制进 writer。返回 (复制数, 跳过数)。</summary>
+    /// <summary>
+    /// 把 reader 的全部条目（满足 keepEntry 的）复制进 writer。返回 (复制数, 跳过数)。
+    /// </summary>
+    /// <param name="preserveEntryEncryption">
+    /// true 时把源条目的加密算法写入条目元数据（ZIP 逐条目算法保留，用于混合算法归档重写）；
+    /// false 时全部条目按写入选项的全局算法重新加密。
+    /// </param>
     public static (int copied, int skipped) CopyEntries(
         GeneralZipReader reader,
         GeneralZipWriter writer,
         Func<IArchiveEntry, bool>? keepEntry,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool preserveEntryEncryption = false)
     {
         var copied = 0;
         var skipped = 0;
@@ -48,6 +55,9 @@ internal static class Repack
                 LastWriteTime = entry.LastWriteTime,
                 Comment = entry.Comment,
                 UnixMode = (entry as IUnixEntry)?.UnixMode,
+                EncryptionAlgorithm = preserveEntryEncryption
+                    ? (entry.IsEncrypted ? entry.EncryptionAlgorithm : string.Empty)
+                    : null,
             };
 
             using var content = reader.OpenEntryStream(entry);

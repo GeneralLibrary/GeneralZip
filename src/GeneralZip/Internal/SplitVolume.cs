@@ -15,7 +15,6 @@ internal sealed class VolumeSplitStream : Stream
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly string _basePath;
     private readonly long _volumeSize;
-    private readonly int _buffered;
     private FileStream? _current;
     private int _index; // 当前卷号（从 1 起）
     private long _writtenInVolume;
@@ -227,6 +226,26 @@ internal static class SplitVolumeLocator
 {
     private static readonly Regex Pattern = new(@"^(?<base>.+)\.(?<num>\d{3,})$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 解析单个分卷名（name.NNN）。返回基名的完整路径、卷号与数字位宽；
+    /// 不是分卷名时返回 null。
+    /// </summary>
+    public static (string basePath, int number, int pad)? MatchVolumeName(string path)
+    {
+        var match = Pattern.Match(Path.GetFileName(path));
+        if (!match.Success || !int.TryParse(match.Groups["num"].Value, out var number))
+        {
+            return null;
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? string.Empty;
+        return (Path.Combine(directory, match.Groups["base"].Value), number, match.Groups["num"].Value.Length);
+    }
+
+    /// <summary>路径比较规则（Windows 不区分大小写，Unix 区分）。</summary>
+    internal static StringComparison PathComparison =>
+        Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>识别 *.NNN 分卷序文件；返回全部卷路径（按序）。非分卷返回 null。</summary>
     public static IReadOnlyList<string>? Resolve(string path)
