@@ -42,12 +42,14 @@ pub extern "system" fn gzp_last_error(buf: *mut u8, cap: u32) -> c_int {
 /// 组件版本（UTF-8 静态字符串）。
 #[no_mangle]
 pub extern "system" fn gzp_version() -> *const c_char {
+    crate::ensure_panic_hook();
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
 }
 
 /// 能力位图：bit0=7z, bit1=rar, bit2=xz。
 #[no_mangle]
 pub extern "system" fn gzp_capabilities() -> u32 {
+    crate::ensure_panic_hook(); // 首次探测时装配静默 panic hook（幂等）
     let mut caps = capability::SEVENZ;
     #[cfg(feature = "rar")]
     {

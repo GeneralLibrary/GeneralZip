@@ -10,6 +10,7 @@
 
 mod caps;
 mod codecs;
+mod guard_alloc;
 mod sevenz;
 mod stream;
 mod sm2;
@@ -17,6 +18,26 @@ mod xz;
 
 #[cfg(feature = "rar")]
 mod rar;
+
+/// 全局分配守卫：损坏头部导致的 EB 级预分配 → 可捕获 panic（而不是进程 abort）。
+#[global_allocator]
+static GLOBAL_ALLOCATOR: guard_alloc::GuardedAllocator = guard_alloc::GuardedAllocator;
+
+static PANIC_HOOK: std::sync::Once = std::sync::Once::new();
+
+/// 静默 panic 输出：本库所有 FFI 入口都用 `catch_unwind` 把 panic 转成错误码，
+/// 默认 hook 打到 stderr 的 panic 文本只会污染宿主日志（fuzz/CI 尤其明显）。
+/// 设置 `RUST_BACKTRACE=1` 时保留默认 hook，便于本地排查。
+pub(crate) fn ensure_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::env::var_os("RUST_BACKTRACE").is_some() {
+                default_hook(info);
+            }
+        }));
+    });
+}
 
 /// 状态码：0 成功；负数为错误类别。
 pub mod status {
