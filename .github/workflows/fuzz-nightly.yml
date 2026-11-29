@@ -1,0 +1,72 @@
+name: Fuzz (nightly)
+
+# 读路径常态化 fuzzing：每晚对 fixture 语料做确定性变异（比 PR 上的 smoke 跑得久），
+# 发现预期外异常即失败并上传最小化输入。深度 AFL++ 战役仍在本地按 fuzz/README.md 执行。
+on:
+  schedule:
+    - cron: "0 3 * * *" # 每日 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "变异 fuzz 时间预算（秒）"
+        required: false
+        default: "900"
+
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+
+env:
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_NOLOGO: true
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutation:
+    name: mutation fuzz (${{ github.event.inputs.seconds || '900' }}s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/generalzip-native
+          key: linux-x64
+
+      - name: Build native core (linux-x64)
+        run: cargo build --release --manifest-path native/generalzip-native/Cargo.toml
+
+      - name: Build fuzz harness
+        run: dotnet build fuzz/GeneralZip.Fuzz/GeneralZip.Fuzz.csproj -c Release --nologo
+
+      - name: Deploy native core for the harness
+        run: |
+          dest="fuzz/GeneralZip.Fuzz/bin/Release/net8.0"
+          cp native/generalzip-native/target/release/libgeneralzip_native.so "$dest/" 2>/dev/null \
+            || cp native/generalzip-native/target/release/generalzip_native.so "$dest/libgeneralzip_native.so"
+
+      - name: Mutation fuzz
+        run: |
+          dotnet fuzz/GeneralZip.Fuzz/bin/Release/net8.0/GeneralZip.Fuzz.dll \
+            --mutate 0 \
+            --seconds "${{ github.event.inputs.seconds || '900' }}" \
+            --seed samples/fixtures \
+            --seed samples \
+            --out fuzz-findings
+
+      - name: Upload findings
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings-nightly
+          path: fuzz-findings/
+          if-no-files-found: ignore

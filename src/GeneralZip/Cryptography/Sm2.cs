@@ -102,7 +102,18 @@ public static class Sm2
         return new Sm2Point { X = x3, Y = y3 };
     }
 
-    /// <summary>标量乘法 [k]P（double-and-add，从高位向低位）。</summary>
+    /// <summary>
+    /// 标量乘法 [k]P（double-and-add，从高位向低位）。
+    /// <para>
+    /// 秘密标量场景（加密的临时 k、公钥派生用的私钥 d）会先做<b>标量盲化</b>：
+    /// k' = k + r·n（r 为 64 位 CSPRNG 随机数；[n]P = O 保证结果不变），
+    /// 并按固定 320 位长度执行，避免位长与位模式直接暴露计时特征。
+    /// </para>
+    /// <para>
+    /// 说明：托管路径仍建立在 <see cref="BigInteger"/> 之上，**不是严格常数时间**；
+    /// 合规/侧信道敏感场景请使用原生核心的 RustCrypto SM2 实现（见 docs/CRYPTO-SPEC.md §12）。
+    /// </para>
+    /// </summary>
     public static Sm2Point Multiply(BigInteger k, Sm2Point p)
     {
         if (p.IsInfinity || k == 0)
@@ -116,17 +127,22 @@ public static class Sm2
             k += N;
         }
 
+        // 盲化 + 固定位宽：k' = k + r·n < 2^320（r < 2^64，n < 2^256）
+        var blindBytes = Kdf.RandomBytes(8);
+        var r = FromUnsigned(blindBytes);
+        Kdf.Zero(blindBytes);
+        var blinded = k + r * N;
+
+        const int bits = 320;
         var result = Sm2Point.Infinity;
         var addend = p;
-        while (k > 0)
+        for (var i = bits - 1; i >= 0; i--)
         {
-            if ((k & 1) == 1)
+            result = Double(result);
+            if (!((blinded >> i) & 1).IsZero)
             {
                 result = Add(result, addend);
             }
-
-            addend = Double(addend);
-            k >>= 1;
         }
 
         return result;

@@ -120,7 +120,7 @@ public sealed class CpioFormat : IArchiveFormat
             var fileSize = ParseHex(fields[6]);
             var nameSize = ParseHex(fields[11]);
 
-            var nameBytes = reader.ReadBytes((int)nameSize);
+            var nameBytes = reader.ReadBytes(CheckedNameSize(nameSize));
             var name = System.Text.Encoding.UTF8.GetString(nameBytes, 0, nameBytes.Length).TrimEnd('\0');
             AlignTo4(stream);
 
@@ -139,7 +139,7 @@ public sealed class CpioFormat : IArchiveFormat
                 Name = name,
                 Mode = mode,
                 Size = fileSize,
-                MTime = DateTimeOffset.FromUnixTimeSeconds(mtime),
+                MTime = UnixTimeOrEpoch(mtime),
                 DataOffset = offset,
             };
         }
@@ -162,7 +162,7 @@ public sealed class CpioFormat : IArchiveFormat
             var nameSize = ParseOctal(fields[8]);
             var fileSize = ParseOctal(fields[9]);
 
-            var nameBytes = reader.ReadBytes((int)nameSize);
+            var nameBytes = reader.ReadBytes(CheckedNameSize(nameSize));
             var name = System.Text.Encoding.UTF8.GetString(nameBytes, 0, nameBytes.Length).TrimEnd('\0');
 
             if (name == TrailerName || name.Length == 0)
@@ -178,7 +178,7 @@ public sealed class CpioFormat : IArchiveFormat
                 Name = name,
                 Mode = mode,
                 Size = fileSize,
-                MTime = DateTimeOffset.FromUnixTimeSeconds(mtime),
+                MTime = UnixTimeOrEpoch(mtime),
                 DataOffset = offset,
             };
         }
@@ -231,7 +231,7 @@ public sealed class CpioFormat : IArchiveFormat
                 Name = name,
                 Mode = mode,
                 Size = fileSize,
-                MTime = DateTimeOffset.FromUnixTimeSeconds(mtimeHi | mtimeLo),
+                MTime = UnixTimeOrEpoch(mtimeHi | mtimeLo),
                 DataOffset = offset,
             };
         }
@@ -254,9 +254,61 @@ public sealed class CpioFormat : IArchiveFormat
         if ((stream.Position & 1) != 0) stream.Seek(1, SeekOrigin.Current);
     }
 
-    private static uint ParseHex(string s) => uint.Parse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+    private static uint ParseHex(string s)
+    {
+        if (!uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value))
+        {
+            throw new ArchiveCorruptedException($"Invalid CPIO newc header field (hex): '{Sanitize(s)}'");
+        }
 
-    private static uint ParseOctal(string s) => Convert.ToUInt32(s.Length == 0 ? "0" : s, 8);
+        return value;
+    }
+
+    /// <summary>odc 的八进制字段（10 个字段，容忍首尾空白；非法字符视为损坏输入）。</summary>
+    private static uint ParseOctal(string s)
+    {
+        var text = s.Trim();
+        if (text.Length == 0)
+        {
+            return 0;
+        }
+
+        uint value = 0;
+        foreach (var c in text)
+        {
+            if (c < '0' || c > '7')
+            {
+                throw new ArchiveCorruptedException($"Invalid CPIO odc header field (octal): '{Sanitize(s)}'");
+            }
+
+            value = (value << 3) + (uint)(c - '0');
+        }
+
+        return value;
+    }
+
+    /// <summary>名称长度合理性校验（损坏输入不允许触发超大分配）。</summary>
+    private static int CheckedNameSize(uint nameSize)
+    {
+        if (nameSize == 0 || nameSize > 65536)
+        {
+            throw new ArchiveCorruptedException($"CPIO entry name size out of range: {nameSize}");
+        }
+
+        return (int)nameSize;
+    }
+
+    /// <summary>时间戳越界（损坏输入）退化为 epoch，而不是抛异常。</summary>
+    private static DateTimeOffset UnixTimeOrEpoch(uint seconds)
+        => seconds <= 253_402_300_799
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static string Sanitize(string value)
+    {
+        var text = value.TrimEnd('\0', ' ');
+        return text.Length <= 32 ? text : text.Substring(0, 32) + "…";
+    }
 
     // ---------- 读取器 ----------
 
