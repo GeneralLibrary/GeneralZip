@@ -183,6 +183,7 @@ public sealed class GeneralZipReader : IDisposable
         initialize?.Invoke(reader);
 
         var inner = format.OpenRead(stream, reader.EffectiveOpenOptions());
+        reader.FormatProvider = format;
         reader.Attach(inner);
     }
 
@@ -206,6 +207,11 @@ public sealed class GeneralZipReader : IDisposable
 
     /// <summary>格式信息。</summary>
     public ArchiveFormatInfo Format => _inner.Format;
+
+    /// <summary>
+    /// 实际打开归档的格式提供者（重写路径据此判断"口令即加密"类格式等格式级特征）。
+    /// </summary>
+    internal IArchiveFormat? FormatProvider { get; private set; }
 
     /// <summary>归档内全部条目。</summary>
     public IReadOnlyList<IArchiveEntry> Entries => _inner.Entries;

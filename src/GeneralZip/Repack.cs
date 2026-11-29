@@ -15,6 +15,10 @@ internal static class Repack
     /// <summary>
     /// 把 reader 的全部条目（满足 keepEntry 的）复制进 writer。返回 (复制数, 跳过数)。
     /// </summary>
+    /// <param name="reader">源归档读取器。</param>
+    /// <param name="writer">目标归档写入器。</param>
+    /// <param name="keepEntry">条目过滤器；null 表示全部复制。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
     /// <param name="preserveEntryEncryption">
     /// true 时把源条目的加密算法写入条目元数据（ZIP 逐条目算法保留，用于混合算法归档重写）；
     /// false 时全部条目按写入选项的全局算法重新加密。

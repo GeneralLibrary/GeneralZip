@@ -298,11 +298,8 @@ public sealed class CpioFormat : IArchiveFormat
         return (int)nameSize;
     }
 
-    /// <summary>时间戳越界（损坏输入）退化为 epoch，而不是抛异常。</summary>
-    private static DateTimeOffset UnixTimeOrEpoch(uint seconds)
-        => seconds <= 253_402_300_799
-            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
-            : new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    /// <summary>Unix 秒 → 时间戳。uint 上限（2106 年）仍在可表示范围内，无需额外钳制。</summary>
+    private static DateTimeOffset UnixTimeOrEpoch(uint seconds) => DateTimeOffset.FromUnixTimeSeconds(seconds);
 
     private static string Sanitize(string value)
     {

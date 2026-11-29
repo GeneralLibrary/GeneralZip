@@ -462,7 +462,7 @@ public static class GeneralZip
         // 口令即加密的格式（7z）：源归档需要用口令打开时，重写默认沿用同口令以保持加密，
         // 避免 rm/append 把加密归档静默变成明文。
         var carryPasswordOnlyEncryption =
-            reader.Format is IPasswordOnlyEncryptionFormat && configuredReadPassword != null;
+            reader.FormatProvider is IPasswordOnlyEncryptionFormat && configuredReadPassword != null;
 
         // 临时文件保留源名后缀（复合扩展名 ".tar.gz" 可被 DetectByExtension 正确推断）
         var finalPath = Path.GetFullPath(target);

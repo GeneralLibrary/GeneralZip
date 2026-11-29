@@ -63,7 +63,7 @@ await GeneralZip.CompressAsync(@"C:\data", @"D:\backup.zip", o =>
     o.Level = CompressionLevelChoice.Optimal;
     o.EncryptionAlgorithm = "SM4-GM";          // 通用互通场景用 "WinZipAES256"
     o.Password = password;                     // 从密钥管理服务获取，切勿硬编码
-    o.KdfIterations = 10_000;                  // SM3-PBKDF2 迭代次数
+    o.KdfIterations = 200_000;                 // SM3-PBKDF2 迭代次数（默认值；每条目独立盐）
 });
 
 // 读取：错误口令快速失败（条目级校验值），不会静默产生坏数据
@@ -146,7 +146,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | BZ2 / XZ / ZSTD / LZ4 / BROTLI | ✓（原生核心） | ✓（原生核心） | — | — |
 | CPIO（newc/odc/binary） | ✓ | ✓（newc） | — | — |
 | ISO9660（+Joliet/Rock Ridge） | ✓ | —（只读） | — | — |
-| CAB | ✓（NONE 存储） | —（只读） | — | — |
+| CAB | ✓（NONE/MSZIP/LZX） | —（只读） | — | — |
 
 > 7z/RAR 与 BZ2/XZ/ZSTD/LZ4/BROTLI 由 **Rust 原生核心**提供（全部纯 Rust crate），
 > 经回调式 FFI 流式转码，零临时文件。核心缺失时优雅降级：ZIP/TAR/CPIO/GZ（纯托管）
@@ -165,6 +165,10 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
   供第三方实现互通；向 7z 这类标准化容器注入自定义加密会产出其他工具无法打开的归档。
 - **ZipCrypto 写入默认关闭**（遗留 56 位弱加密），需显式启用；
   正式场景请选择 WinZip AES（通用互通）或 SM4-GM（国密合规）。
+- **7z 加密由口令驱动**：只设 `Password` 即启用内容 AES-256（没有算法标识可选）；
+  头部（文件名）加密由 `ArchiveWriteOptions.EncryptSevenZipHeader` 控制（默认 `true`）。
+  7z 写入时条目内容直接流式进入原生编码器（无镜像暂存目录），单条目读取也是流式的
+  （无逐条目临时文件）。
 
 ## 从源码构建
 
@@ -209,7 +213,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | [docs/CRYPTO-SPEC.md](docs/CRYPTO-SPEC.md) | SM4-GM 加密 ZIP 容器二进制规范（第三方互通依据） |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 全格式性能数据 |
 | [samples/](samples/) | 可运行示例：基础用法、事件、基准、fixture 生成器 |
-| [fuzz/](fuzz/) | 读路径 fuzzing 工程（SharpFuzz）+ CI 健壮性回归 |
+| [fuzz/](fuzz/) | 读路径 fuzzing：SharpFuzz/AFL++ 深挖 + CI 变异 fuzz（每日夜间任务）+ 健壮性回归 |
 
 ## 项目结构
 
@@ -217,7 +221,8 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 src/GeneralZip/           组件库（托管核心 + 内置 Rust 原生核心绑定）
 native/generalzip-native/ Rust cdylib：7z/bzip2/xz/zstd/lz4 编解码（C ABI）
 native/dlltool-shim-rs/   windows-gnu raw-dylib 构建辅助
-tests/                    73 个测试：标准向量、互操作 oracle、事件、fixtures
+tests/                    197 个托管测试 + 41 个原生集成测试：标准向量、互操作 oracle、事件、
+                          fixtures、健壮性、格式边界
 samples/                  示例 + 示例归档（fixtures）
 build/                    一键构建脚本
 ```
@@ -225,10 +230,18 @@ build/                    一键构建脚本
 ## 已知限制
 
 - RAR **仅读取** —— 压缩算法专有，任何合规实现均无法创建 RAR。
-- 7z 归档不支持追加（每次写入生成完整新包）。
+- 7z 归档不支持原地追加（Append/Convert 为读出→重写语义）。
 - SM4-GM 为自定义规范（ZIP 无官方 SM4 标准）；互通限于本组件与实现同一规范的第三方。
 - BZ2/XZ/ZSTD/LZ4 依赖原生核心；GZip 始终可用（纯托管）。
-- 原生 zstd 压缩为一次性内存 API；xz/lz4/bzip2 为流式。
+- CAB 只读，支持 NONE（存储）/MSZIP/LZX 压缩文件夹；Quantum 以明确的
+  `UnsupportedFormatException` 拒绝。ISO9660 亦只读。
+- 原生编码的主流路径（`gzp_codec_crun` → `stream.rs` 流式编码器）为**流式零临时文件**转码；
+  仅遗留的整文件 API（`gzp_codec_compress`）仍是一次性内存实现。
+- 追加/删除/转换会重写归档：条目加密参数（盐/IV）重新生成，但**逐条目算法会保留**
+  （含混合算法归档与明文条目）；分卷 ZIP 支持原地重写并沿用原卷大小。
+- CPIO 写入支持 newc/odc/binary 三种变体（`ArchiveWriteOptions.CpioVariant`）；读取四者皆可。
+- SM3/SM4/SM2 为自研实现且未经第三方密码学审计：托管 SM2 路径已加标量盲化但仍非严格常时，
+  合规/密评场景请使用原生核心的 RustCrypto SM2 解密路径（见 `docs/CRYPTO-SPEC.md` §12）。
 
 ## 依赖与许可
 

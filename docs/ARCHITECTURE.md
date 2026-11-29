@@ -278,23 +278,53 @@ ZIP/TAR/编解码器等托管可覆盖的能力**不进入** Rust 核心，避�
 
 ### 7.2 FFI 契约（C ABI）
 
+实际导出符号（与 `src/GeneralZip/Native/GzpNative.cs` 的 P/Invoke 声明一一对应）：
+
 ```
+# 基础
 gzp_version() -> *const c_char
-gzp_capabilities() -> u32                    // bit0: 7z  bit1: rar  bit2: xz
-gzp_archive_open(path|stream, password, cbs, user) -> handle
-gzp_entry_count(handle) -> i64
-gzp_entry_info(handle, index, out_info) -> status
-gzp_extract_to(handle, index|all, dest_dir, cb_paths) -> status
-gzp_write_begin(path, format, password, opts, cbs, user) -> handle
-gzp_write_add(handle, fs_path, entry_name) -> status
-gzp_write_finish(handle) -> status
-gzp_close(handle) -> status
+gzp_capabilities() -> u32                 // bit0: 7z  bit1: rar  bit2: xz
+gzp_last_error(buf, cap) -> i32            // 线程局部错误文本
+gzp_free(ptr)
+
+# 7z 读取（按路径；列出/解压/自检）
+gzp_7z_list_json(path, password, pw_len, out, cap, out_len) -> i32
+gzp_7z_extract(path, password, pw_len, index, dest, progress_cb, user) -> i32   // index = -1 全部
+gzp_7z_test(path, password, pw_len, progress_cb, user) -> i32
+
+# 7z 写入（增量生命周期：条目内容经回调拉取，无镜像暂存目录）
+gzp_7z_writer_open(dest, password, pw_len, encrypt_header, out_handle) -> i32
+gzp_7z_writer_add(handle, name, is_dir, mtime, has_mtime, read_cb, user) -> i32
+gzp_7z_writer_finish(handle) -> i32
+gzp_7z_writer_close(handle) -> i32
+gzp_7z_compress(sources_json, dest, password, pw_len, progress_cb, user) -> i32  // 遗留整树打包入口
+
+# 7z 单条目读取（拉式句柄：无逐条目临时文件）
+gzp_7z_entry_open(path, password, pw_len, index, out_handle) -> i32
+gzp_7z_entry_read(handle, buf, cap, out_read) -> i32
+gzp_7z_entry_close(handle) -> i32
+
+# RAR（核心以 rar feature 构建时可用）
+gzp_rar_list_json(...) / gzp_rar_extract(...)
+
+# 流式编解码（回调推拉；crun = 压缩，drun = 解压）
+gzp_codec_crun(codec, level, read_cb, write_cb, user) -> i32
+gzp_codec_drun(codec, read_cb, write_cb, user) -> i32
+gzp_codec_compress(codec, src, dst) -> i32   // 遗留整文件 API（一次性内存实现）
+gzp_codec_decompress(codec, src, dst) -> i32
+gzp_xz_compress(src, dst) -> i32
+gzp_xz_decompress(src, dst) -> i32
+
+# SM2 解密（RustCrypto 常数时间实现）
+gzp_sm2_decrypt(priv, priv_len, cipher, cipher_len, out, cap, out_len) -> i32
 ```
 
-- **回调结构体 `gzp_callbacks`**：`progress_cb(uint64 done, uint64 total, void* user)`、
-  `password_cb(uint8* buf, uint32 cap, uint32 attempt, void* user) -> int32`
-- `user` 指针由 C# 侧 `GCHandle` 锚定 `CallbackBridge` 对象，委托常驻防回收。
-- 边界纪律：**不跨边界抛异常**（Rust 侧 `catch_unwind` 兜底返回 `GZP_ERR_PANIC`）；字符串 UTF-8 显式长度传递；句柄为不透明 `*mut ArchiveHandle`。
+- **回调**：`progress_cb(u64 done, u64 total, void* user)`、
+  `read_cb(u8* buf, u32 cap, void* user) -> i32`（返回字节数，0 = EOF，负数 = 失败）、
+  `write_cb(u8* buf, u32 len, void* user) -> i32`（0 = 成功）。
+- `user` 指针由 C# 侧 `GCHandle` 锚定上下文对象，委托常驻防回收。
+- 边界纪律：**不跨边界抛异常**（Rust 侧 `catch_unwind` 兜底返回 `ERR_PANIC`）；字符串 UTF-8 显式长度传递；
+  句柄为不透明 `*mut c_void`，由 `_close` 释放。
 
 ### 7.3 能力协商与优雅降级
 
@@ -378,11 +408,12 @@ ArchiveException (基类)
 
 | 子系统 | 要点 |
 |---|---|
-| 门面高阶操作 | Append / Remove / Convert（读出→重写语义，加密算法自动继承）；Stream→Stream 一行式 |
-| 压缩方法扩展 | ZIP 条目方法 12/93/14（BZip2/Zstd/LZMA），Rust 核心流式编解码（回调 FFI，零临时文件）；.zst/.br 单文件同步去临时文件化 |
+| 门面高阶操作 | Append / Remove / Convert（读出→重写语义，加密算法自动继承；混合算法逐条目保留；分卷 ZIP 原地重写并沿用卷大小）；Stream→Stream 一行式 |
+| 压缩方法扩展 | ZIP 条目方法 12/93/14（BZip2/Zstd/LZMA），Rust 核心流式编解码（回调 FFI，零临时文件）；单文件编解码经 `gzp_codec_crun` 流式直通，等级经 `CodecLevels` 逐算法映射 |
 | 并行 | 解压按条目分片（每工作实例独立重开归档，事件加锁转发）；ZIP 写入分片并行（明文暂存 + 后台压缩 + Finish 装配），并发度经 ArchiveWriteOptions/ExtractionOptions.MaxDegreeOfParallelism |
-| 加密 | SM2-GM 信封（CRYPTO-SPEC §10，0x4D54）；IKdfProvider 可插拔（KdfId 1/2 内置） |
-| 格式 | CPIO（newc/odc/binary 读、newc 写）、ISO9660（+Joliet/Rock Ridge 读）、CAB（NONE 存储读）、Brotli 单文件；ZIP 分卷（.001/.002 纯字节分卷，VolumeSize 选项） |
+| 加密 | SM2-GM 信封（CRYPTO-SPEC §10，0x4D54）；IKdfProvider 可插拔（KdfId 1/2 内置，默认 200,000 次）；条目级算法元数据（ZIP 混合算法保留） |
+| 格式 | CPIO（newc/odc/binary 读写）、ISO9660（+Joliet/Rock Ridge 读）、CAB（NONE/MSZIP/LZX 读，纯托管 LZX 解码器）、Brotli 单文件；ZIP 分卷（.001/.002 纯字节分卷，VolumeSize 选项） |
+| 7z | 写入为增量流式生命周期（`gzp_7z_writer_*`，无镜像暂存目录）；单条目读取为拉式句柄（`gzp_7z_entry_*`，无逐条目临时文件）；头部（文件名）加密经 `ArchiveWriteOptions.EncryptSevenZipHeader` 控制 |
 | 条目属性 | IUnixEntry（ZIP Unix host / ustar mode）；IArchiveSymlinkWriter（ZIP S_IFLNK、TAR typeflag 2）；SymlinkPolicy + PreserveUnixAttributes 提取策略 |
 | 异步 | IAsyncEnumerable 条目枚举（EnumerateEntriesAsync）；异步入口同步语义显式文档化 |
-| 工程 | GeneralZip.Cli（dotnet tool，gz 命令）；fuzz/ 读路径 fuzz 工程 + RobustnessTests 回归；release 矩阵 8 RID（含 linux-arm64/win-arm64/win-x86）；库 net8.0 IsAotCompatible 静态校验 |
+| 工程 | GeneralZip.Cli（dotnet tool，gz 命令）；fuzz/ 读路径 fuzz（SharpFuzz/AFL++ 本地 + CI 变异 fuzz + 每日夜间任务）；原生集成测试矩阵 win-x64/linux-x64/linux-musl-x64（Alpine 容器）/osx-x64/osx-arm64；release 矩阵 8 RID（含 linux-arm64/win-arm64/win-x86）；库 net8.0 IsAotCompatible 静态校验 |

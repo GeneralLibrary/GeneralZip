@@ -180,7 +180,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | BZ2 / XZ / ZSTD / LZ4 / BROTLI | ✓ (native core) | ✓ (native core) | — | — |
 | CPIO (newc/odc/binary) | ✓ | ✓ (newc) | — | — |
 | ISO9660 (+Joliet/Rock Ridge) | ✓ | — (read-only) | — | — |
-| CAB | ✓ (NONE/stored) | — (read-only) | — | — |
+| CAB | ✓ (NONE/MSZIP/LZX) | — (read-only) | — | — |
 
 > 7z/RAR and BZ2/XZ/ZSTD/LZ4/BROTLI are provided by the **Rust native core** (all pure-Rust crates),
 > streamed through a callback FFI with no temp files. When the core is missing, the library degrades
@@ -203,6 +203,11 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
   would produce archives no other tool can open.
 - **ZipCrypto write is disabled by default** (legacy 56-bit cipher); it must be opted into
   explicitly. Prefer WinZip AES (universal) or SM4-GM (national cryptography compliance).
+- **7z encryption is password-driven**: setting `Password` alone selects content AES-256
+  (there is no algorithm id to pick). Header (filename) encryption is controlled by
+  `ArchiveWriteOptions.EncryptSevenZipHeader` (default `true`). 7z writing streams each entry
+  straight into the native encoder (no mirror staging directory) and single-entry reads stream
+  out without per-entry temp files.
 
 ## Building from Source
 
@@ -248,7 +253,7 @@ Throughput numbers for all formats (including per-algorithm encryption overhead)
 | [docs/CRYPTO-SPEC.md](docs/CRYPTO-SPEC.md) | Binary spec of the SM4-GM encrypted ZIP container for third-party interop (Chinese) |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Full-format performance data (Chinese) |
 | [samples/](samples/) | Runnable samples: basic usage, events, benchmarks, fixture generator |
-| [fuzz/](fuzz/) | Read-path fuzzing harness (SharpFuzz) + CI robustness regression |
+| [fuzz/](fuzz/) | Read-path fuzzing: SharpFuzz/AFL++ deep campaigns + CI mutation fuzz (nightly) + robustness regression |
 
 ## Project Layout
 
@@ -257,9 +262,10 @@ src/GeneralZip/           Library (managed core + bundled Rust native core bindi
 src/GeneralZip.Cli/       gz command line (dotnet tool: `dotnet tool install GeneralZip.Cli`)
 native/generalzip-native/ Rust cdylib: 7z/bzip2/xz/zstd/lz4/brotli codecs (C ABI, streaming)
 native/dlltool-shim-rs/   Build helper for windows-gnu raw-dylib imports
-tests/                    158 tests: standard vectors, interop oracle, events, fixtures, robustness
+tests/                    197 managed tests + 41 native integration tests: standard vectors, interop
+                          oracle, events, fixtures, robustness, format edge cases
 samples/                  Samples + sample archives (fixtures + third-party interop anchors)
-fuzz/                     Read-path fuzzing harness (SharpFuzz)
+fuzz/                     Read-path fuzzing harness (SharpFuzz + deterministic mutation mode)
 build/                    One-shot build script
 ```
 
@@ -269,8 +275,14 @@ build/                    One-shot build script
 - 7z archives cannot be appended in place; Append/Convert use read→rewrite semantics (producing a whole new archive).
 - SM4-GM / SM2-GM are custom specifications (ZIP has no official SM standards); interop is limited to this library and third parties implementing the same specs (see `docs/CRYPTO-SPEC.md`).
 - BZ2/XZ/ZSTD/LZ4/BROTLI require the native core; GZip is always available (pure managed).
-- ISO9660 and CAB are read-only. CAB supports NONE (stored) folders only — MSZIP/LZX/Quantum require a proprietary 32K-window decoder.
-- Append/Remove/Convert rewrite the archive: original entry encryption parameters (salt/IV) are regenerated, but the algorithm is preserved automatically.
+- The mainstream native encode path (`gzp_codec_crun` → the `stream.rs` streaming encoder) is a
+  **streaming, zero-temp-file** transcode; only the legacy whole-file API (`gzp_codec_compress`)
+  is a one-shot in-memory implementation.
+- ISO9660 and CAB are read-only. CAB read support covers NONE (stored), MSZIP and LZX
+  compressed folders; Quantum is rejected with a clear `UnsupportedFormatException`.
+- Append/Remove/Convert rewrite the archive: original entry encryption parameters (salt/IV) are regenerated, but the algorithm is preserved automatically. Split ZIP archives can be rewritten in place (the source volume size is reused) and mixed-algorithm archives keep each entry's own algorithm, including plaintext entries.
+- CPIO writing supports the newc/odc/portable-binary variants (`ArchiveWriteOptions.CpioVariant`); reading accepts all four layouts.
+- SM3/SM4/SM2 are in-house implementations without a third-party cryptographic audit. The managed SM2 path now blinds the scalar but is still not strictly constant-time; compliance/evaluation scenarios should rely on the native-core RustCrypto SM2 decryption path (see `docs/CRYPTO-SPEC.md` §12).
 
 ## Contributing & License
 
