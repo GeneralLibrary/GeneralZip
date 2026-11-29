@@ -32,6 +32,12 @@ public abstract class TarFormatBase : IArchiveFormat
     /// <summary>Outer compression wrapper; pure TAR returns the stream unchanged.</summary>
     protected abstract Stream WrapCompress(Stream destination);
 
+    /// <summary>
+    /// Outer compression wrapper honoring <see cref="ArchiveWriteOptions.Level"/>.
+    /// Default ignores the level (pure TAR); compressed variants override to pass it through.
+    /// </summary>
+    protected virtual Stream WrapCompress(Stream destination, CompressionLevelChoice level) => WrapCompress(destination);
+
     /// <summary>Signature probe for the outer compression format; pure TAR checks ustar directly.</summary>
     protected abstract bool MatchesOuterSignature(byte[] prefix, int length);
 
@@ -111,7 +117,7 @@ public abstract class TarFormatBase : IArchiveFormat
 
     public IArchiveWriter OpenWrite(Stream stream, ArchiveWriteOptions options)
     {
-        return new TarWriter(WrapCompress(stream), stream, Info, options);
+        return new TarWriter(WrapCompress(stream, options.Level), stream, Info, options);
     }
 
     private static int FillPrefix(Stream stream, byte[] prefix)
@@ -537,6 +543,19 @@ public sealed class TarGzFormat : TarFormatBase
     protected override Stream WrapCompress(Stream destination) =>
         new System.IO.Compression.GZipStream(destination, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true);
 
+    protected override Stream WrapCompress(Stream destination, CompressionLevelChoice level) =>
+        new System.IO.Compression.GZipStream(destination, MapLevel(level), leaveOpen: true);
+
+    private static System.IO.Compression.CompressionLevel MapLevel(CompressionLevelChoice level) => level switch
+    {
+        CompressionLevelChoice.NoCompression => System.IO.Compression.CompressionLevel.NoCompression,
+        CompressionLevelChoice.Fastest => System.IO.Compression.CompressionLevel.Fastest,
+#if NET8_0_OR_GREATER
+        CompressionLevelChoice.SmallestSize => System.IO.Compression.CompressionLevel.SmallestSize,
+#endif
+        _ => System.IO.Compression.CompressionLevel.Optimal,
+    };
+
     protected override bool MatchesOuterSignature(byte[] prefix, int length)
         => length >= 2 && prefix[0] == 0x1F && prefix[1] == 0x8B;
 }
@@ -556,6 +575,10 @@ public sealed class TarBz2Format : TarFormatBase
 
     protected override Stream WrapCompress(Stream destination) =>
         Formats.Codecs.BZip2Format.WrapWithNative("bzip2", destination, decompress: false);
+
+    protected override Stream WrapCompress(Stream destination, CompressionLevelChoice level) =>
+        Formats.Codecs.BZip2Format.WrapWithNative(
+            "bzip2", destination, decompress: false, Formats.Codecs.CodecLevels.ForCodec("bzip2", level));
 
     protected override bool MatchesOuterSignature(byte[] prefix, int length)
         => length >= 3 && prefix[0] == (byte)'B' && prefix[1] == (byte)'Z' && prefix[2] == (byte)'h';

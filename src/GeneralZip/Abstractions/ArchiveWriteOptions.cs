@@ -54,8 +54,12 @@ public sealed class ArchiveWriteOptions
     /// <summary>加密口令。<see cref="EncryptionAlgorithm"/> 非空时必填。</summary>
     public string? Password { get; set; }
 
-    /// <summary>KDF 迭代次数（国密 SM4-GM 等支持自定义 KDF 的算法）。默认 10000。</summary>
-    public int KdfIterations { get; set; } = 10_000;
+    /// <summary>
+    /// KDF 迭代次数（国密 SM4-GM 等支持自定义 KDF 的算法）。默认
+    /// <see cref="Cryptography.KdfDefaults.Iterations"/>（200,000）；有效区间 1,000 ~ 10,000,000。
+    /// 迭代次数写入加密容器，因此调整默认值不影响既有归档的读取。
+    /// </summary>
+    public int KdfIterations { get; set; } = Cryptography.KdfDefaults.Iterations;
 
     /// <summary>
     /// KDF 算法标识（注册表 <see cref="GeneralZipEncryptionRegistry.Kdfs"/> 中的 KdfId，

@@ -88,6 +88,67 @@ public sealed class HmacSm3Incremental : IncrementalMac
 }
 
 /// <summary>
+/// 预计算 pad 状态的 HMAC-SM3（PBKDF2 内循环专用）。
+/// <para>
+/// 标准 HMAC 每次要压缩 ipad/opad 两个分组；PBKDF2 动辄数十万次迭代，这部分是纯重复劳动。
+/// 这里在构造时把 ipad/opad 吸收进摘要状态，每次 MAC 从该状态克隆，只压缩数据分组 + 填充分组，
+/// 使单次迭代的分组压缩数减半（输出逐比特不变，测试向量锁定）。
+/// </para>
+/// </summary>
+internal sealed class PreparedHmacSm3
+{
+    private readonly Sm3Digest _ipadState;
+    private readonly Sm3Digest _opadState;
+
+    public PreparedHmacSm3(byte[] key)
+    {
+        if (key == null) throw new ArgumentNullException(nameof(key));
+
+        // RFC 2104：K 长度补齐到 64 字节（SM3 分组）
+        var k = new byte[64];
+        if (key.Length > 64)
+        {
+            var hashed = Sm3Digest.Hash(key);
+            Buffer.BlockCopy(hashed, 0, k, 0, 32);
+            Kdf.Zero(hashed);
+        }
+        else
+        {
+            Buffer.BlockCopy(key, 0, k, 0, key.Length);
+        }
+
+        var pad = new byte[64];
+        for (var i = 0; i < 64; i++) pad[i] = (byte)(k[i] ^ 0x36);
+        _ipadState = new Sm3Digest();
+        _ipadState.BlockUpdate(pad, 0, 64);
+        for (var i = 0; i < 64; i++) pad[i] = (byte)(k[i] ^ 0x5C);
+        _opadState = new Sm3Digest();
+        _opadState.BlockUpdate(pad, 0, 64);
+
+        Kdf.Zero(k);
+        Kdf.Zero(pad);
+    }
+
+    public byte[] Compute(byte[] data) => Compute(data, 0, data.Length);
+
+    public byte[] Compute(byte[] data, int offset, int count)
+    {
+        var inner = _ipadState.Clone();
+        inner.BlockUpdate(data, offset, count);
+        var innerHash = new byte[32];
+        inner.DoFinal(innerHash, 0);
+
+        var outer = _opadState.Clone();
+        outer.BlockUpdate(innerHash, 0, 32);
+        var mac = new byte[32];
+        outer.DoFinal(mac, 0);
+
+        Kdf.Zero(innerHash);
+        return mac;
+    }
+}
+
+/// <summary>
 /// 密钥派生与 MAC 原语。零第三方依赖：
 /// SHA1/PBKDF2-SHA1/AES 走 .NET 内置（微软官方），SM3/SM4/HMAC-SM3 为本组件纯 C# 实现。
 /// </summary>
@@ -114,6 +175,7 @@ public static class Kdf
 
         var result = new byte[outputLength];
         var blocks = (outputLength + 31) / 32; // SM3 输出 32 字节
+        var mac = new PreparedHmacSm3(password);
 
         for (uint blockIndex = 1; blockIndex <= blocks; blockIndex++)
         {
@@ -125,13 +187,13 @@ public static class Kdf
             saltBlock[salt.Length + 2] = (byte)(blockIndex >> 8);
             saltBlock[salt.Length + 3] = (byte)blockIndex;
 
-            var u = ComputeHmacSm3(password, saltBlock);
+            var u = mac.Compute(saltBlock);
             var t = new byte[32];
             Buffer.BlockCopy(u, 0, t, 0, 32);
 
             for (var iter = 1; iter < iterations; iter++)
             {
-                u = ComputeHmacSm3(password, u);
+                u = mac.Compute(u);
                 for (var i = 0; i < 32; i++)
                 {
                     t[i] ^= u[i];
@@ -167,7 +229,6 @@ public static class Kdf
         mac.Append(data, 0, data.Length);
         return mac.Final();
     }
-
     /// <summary>增量式 HMAC-SHA1（供流式算法使用）。</summary>
     public static HmacSha1Incremental CreateIncrementalHmacSha1(byte[] key) => new(key);
 

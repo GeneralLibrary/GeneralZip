@@ -623,10 +623,12 @@ internal sealed class ZipWriter : IArchiveWriter, IArchiveSymlinkWriter
         switch (_options.ZipCompressionMethod)
         {
             case ZipCompressionMethodChoice.BZip2:
-                NativeCodecRouter.CompressStream(source, destination, "bzip2", level: 0, ct);
+                NativeCodecRouter.CompressStream(source, destination, "bzip2",
+                    Codecs.CodecLevels.ForCodec("bzip2", _options.Level), ct);
                 break;
             case ZipCompressionMethodChoice.Zstd:
-                NativeCodecRouter.CompressStream(source, destination, "zstd", MapZstdLevel(_options.Level), ct);
+                NativeCodecRouter.CompressStream(source, destination, "zstd",
+                    Codecs.CodecLevels.ForCodec("zstd", _options.Level), ct);
                 break;
             case ZipCompressionMethodChoice.Lzma:
                 NativeCodecRouter.CompressStream(source, destination, "lzma-zip", level: 0, ct);
@@ -654,13 +656,6 @@ internal sealed class ZipWriter : IArchiveWriter, IArchiveSymlinkWriter
         ZipCompressionMethodChoice.Zstd => ZipConstants.MethodZstd,
         ZipCompressionMethodChoice.Lzma => ZipConstants.MethodLzma,
         _ => ZipConstants.MethodDeflate,
-    };
-
-    private static int MapZstdLevel(CompressionLevelChoice level) => level switch
-    {
-        CompressionLevelChoice.Fastest => 3,
-        CompressionLevelChoice.SmallestSize => 19,
-        _ => 6,
     };
 
     private static CompressionLevel MapLevel(CompressionLevelChoice level) => level switch

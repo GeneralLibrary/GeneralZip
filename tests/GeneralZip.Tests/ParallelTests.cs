@@ -85,6 +85,7 @@ public class ParallelTests : IDisposable
         {
             o.EncryptionAlgorithm = "SM4-GM";
             o.Password = password;
+            o.KdfIterations = TestSecrets.FastKdfIterations;
         }))
         {
             for (var i = 0; i < 6; i++)
@@ -200,6 +201,7 @@ public class ParallelTests : IDisposable
             o.MaxDegreeOfParallelism = 2;
             o.EncryptionAlgorithm = "SM4-GM";
             o.Password = password;
+            o.KdfIterations = TestSecrets.FastKdfIterations;
         }))
         {
             for (var i = 0; i < 4; i++)

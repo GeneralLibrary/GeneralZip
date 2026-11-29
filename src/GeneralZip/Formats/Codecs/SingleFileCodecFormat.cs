@@ -37,6 +37,21 @@ public abstract class SingleFileCodecFormat : IArchiveFormat
     /// <summary>压缩包装（托管路径；CodecWriter 对原生格式不走此处）。</summary>
     protected abstract Stream OpenCompress(Stream destination);
 
+    /// <summary>
+    /// 压缩包装（带等级）：原生转码格式按 <see cref="CodecLevels.ForCodec"/> 把统一等级
+    /// 翻译为算法本地等级；托管实现（GZIP）覆盖此方法以兑现
+    /// <see cref="ArchiveWriteOptions.Level"/>。
+    /// </summary>
+    protected virtual Stream OpenCompress(Stream destination, CompressionLevelChoice level)
+    {
+        if (NativeCodecId is { } codec)
+        {
+            return NativeCodecStreams.Wrap(codec, destination, decompress: false, CodecLevels.ForCodec(codec, level));
+        }
+
+        return OpenCompress(destination);
+    }
+
     /// <summary>签名检查（前部字节）。</summary>
     protected abstract bool MatchesPrefix(byte[] prefix, int length);
 
@@ -48,7 +63,7 @@ public abstract class SingleFileCodecFormat : IArchiveFormat
 
     internal string? CodecId => NativeCodecId;
 
-    internal Stream CreateCompressor(Stream destination) => OpenCompress(destination);
+    internal Stream CreateCompressor(Stream destination, CompressionLevelChoice level) => OpenCompress(destination, level);
 
     public bool MatchesSignature(Stream stream)
     {
@@ -92,7 +107,7 @@ public abstract class SingleFileCodecFormat : IArchiveFormat
 
     public IArchiveWriter OpenWrite(Stream stream, ArchiveWriteOptions options)
     {
-        return new CodecWriter(stream, Info, this);
+        return new CodecWriter(stream, Info, this, options);
     }
 
     /// <summary>从源文件名推导条目名（剥掉压缩扩展名）。</summary>
@@ -203,13 +218,13 @@ internal sealed class CodecWriter : IArchiveWriter
     private bool _finished;
     private bool _entryAdded;
 
-    public CodecWriter(Stream destination, ArchiveFormatInfo info, SingleFileCodecFormat owner)
+    public CodecWriter(Stream destination, ArchiveFormatInfo info, SingleFileCodecFormat owner, ArchiveWriteOptions options)
     {
         _destination = destination;
         Info = info;
         _owner = owner;
-        _options = new ArchiveWriteOptions();
-        _compressWrap = owner.IsNativeTranscoder ? null : owner.CreateCompressor(destination);
+        _options = options ?? new ArchiveWriteOptions();
+        _compressWrap = owner.IsNativeTranscoder ? null : owner.CreateCompressor(destination, _options.Level);
     }
 
     public ArchiveFormatInfo Info { get; }
@@ -234,7 +249,12 @@ internal sealed class CodecWriter : IArchiveWriter
         if (_owner.IsNativeTranscoder)
         {
             // 直通流式压缩：明文经回调拉入 Rust 核心，压缩字节直接落盘
-            NativeCodecRouter.CompressStream(content, _destination, _owner.CodecId!, level: 6, cancellationToken);
+            NativeCodecRouter.CompressStream(
+                content,
+                _destination,
+                _owner.CodecId!,
+                CodecLevels.ForCodec(_owner.CodecId!, _options.Level),
+                cancellationToken);
             return;
         }
 

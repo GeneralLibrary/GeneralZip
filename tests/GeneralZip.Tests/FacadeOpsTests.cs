@@ -75,6 +75,7 @@ public class FacadeOpsTests : IDisposable
         {
             o.EncryptionAlgorithm = "SM4-GM";
             o.Password = password;
+            o.KdfIterations = TestSecrets.FastKdfIterations;
         });
 
         // 只给口令、不给算法 → 继承源归档的 SM4-GM

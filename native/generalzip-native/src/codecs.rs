@@ -103,7 +103,7 @@ fn compress_impl(codec: *const c_char, src: *const c_char, dst: *const c_char) -
             let compressed = rust_zstd::compress(&data, 6);
             output.write_all(&compressed)
         }
-        "xz" => crate::xz::xz_encode(&mut input, &mut output),
+        "xz" => crate::xz::xz_encode(&mut input, &mut output, 6),
         other => {
             set_error(format!("codec compress: unsupported codec id {other}"));
             return status::ERR_ARG;

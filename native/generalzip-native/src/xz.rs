@@ -68,7 +68,7 @@ unsafe fn compress_impl(src: *const c_char, dst: *const c_char) -> c_int {
     };
 
     let mut input = input;
-    if let Err(e) = xz_encode(&mut input, &mut output) {
+    if let Err(e) = xz_encode(&mut input, &mut output, 6) {
         return map_error(&e);
     }
 
@@ -117,7 +117,22 @@ pub(crate) fn xz_decode<R: std::io::BufRead, W: io::Write>(input: &mut R, output
 
 const XZ_MAGIC: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
 const LZMA2_FILTER_ID: u8 = 0x21;
-const LZMA2_DICT_PROPS: u8 = 22; // 8 MiB 字典
+
+/// xz 预设 0..9 → LZMA2 字典属性字节。
+/// 属性字节 p 表示字典 = (2 | (p & 1)) << (p / 2 + 11)，与 xz 工具各预设一致：
+/// 0→256KiB, 1→1MiB, 2→2MiB, 3/4→4MiB, 5/6→8MiB, 7→16MiB, 8→32MiB, 9→64MiB。
+fn dict_props(preset: u32) -> u8 {
+    match preset.clamp(0, 9) {
+        0 => 12,
+        1 => 16,
+        2 => 18,
+        3 | 4 => 20,
+        7 => 24,
+        8 => 26,
+        9 => 28,
+        _ => 22,
+    }
+}
 
 fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
@@ -149,7 +164,13 @@ fn write_varint(out: &mut Vec<u8>, mut value: u64) {
 }
 
 /// 产出合法 XZ 流：Stream Header + 单 Block（LZMA2，check=None）+ Index + Stream Footer。
-pub(crate) fn xz_encode<R: std::io::BufRead, W: io::Write>(input: &mut R, output: &mut W) -> io::Result<()> {
+/// `level` 为 xz 预设 0..9；0 之外的越界值按 6 处理。
+pub(crate) fn xz_encode<R: std::io::BufRead, W: io::Write>(
+    input: &mut R,
+    output: &mut W,
+    level: u32,
+) -> io::Result<()> {
+    let preset = if level > 9 { 6 } else { level };
     // Stream Header：magic + flags(0,0 = check None) + CRC32(flags)
     output.write_all(&XZ_MAGIC)?;
     let stream_flags = [0x00u8, 0x00];
@@ -162,13 +183,13 @@ pub(crate) fn xz_encode<R: std::io::BufRead, W: io::Write>(input: &mut R, output
     let _compressed_ref = counting.counting();
     let uncompressed_size;
     {
-        let mut writer = LZMA2Writer::new(counting, &LZMA2Options::with_preset(6));
+        let mut writer = LZMA2Writer::new(counting, &LZMA2Options::with_preset(preset));
         uncompressed_size = io::copy(input, &mut writer)?;
         writer.finish()?;
     }
     let compressed_size = lzma2.len();
 
-    let mut header: Vec<u8> = vec![0, 0x00, LZMA2_FILTER_ID, 0x01, LZMA2_DICT_PROPS];
+    let mut header: Vec<u8> = vec![0, 0x00, LZMA2_FILTER_ID, 0x01, dict_props(preset)];
     while header.len() % 4 != 0 {
         header.push(0);
     }

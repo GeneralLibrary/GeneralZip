@@ -116,6 +116,7 @@ public class ZipMethodTests : IDisposable
             o.EncryptionAlgorithm = algorithm;
             o.Password = algorithm == "SM2-GM" ? null : password;
             o.RecipientPublicKey = publicKey;
+            o.KdfIterations = TestSecrets.FastKdfIterations;
         }))
         {
             w.AddStream("enc.bin", new MemoryStream(payload), payload.Length);

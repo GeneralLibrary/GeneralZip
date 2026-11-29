@@ -34,10 +34,17 @@ DK = PBKDF2-HMAC-SM3(password, salt, iterations, dkLen = 52)
      K_enc = DK[ 0..16)   // SM4 密钥
      K_mac = DK[16..48)   // HMAC-SM3 密钥
      K_ver = DK[48..52)   // 口令校验值（整段存入 extra field）
-iterations 默认 10_000（可配置，范围 1_000 ~ 10_000_000）
+iterations 默认 200_000（可配置，范围 1_000 ~ 10_000_000）
 ```
 
 说明：dkLen=52 > SM3 输出 32 字节，PBKDF2 标准块拼接（T1‖T2）产生域分离的三个子密钥。
+
+> **迭代次数与成本**（v2.1 调整）：默认值由 10_000 提高到 **200_000**（20×），
+> 对齐 2026 年算力的口令爆破成本基线。迭代次数随盐一起记录在条目的 extra field 内，
+> 读取端始终使用容器内记录值，因此该变更**不破坏任何既有归档的互通**。
+> 盐每条目独立 → 每条目一次派生：纯 C# SM3 下约 0.3~0.6 秒/条目；
+> 批量加密大量小文件时可经 `ArchiveWriteOptions.KdfIterations` 下调（下限 1_000），
+> 高价值数据建议上调至 1_000_000 以上。
 
 ## 4. 条目数据布局
 
@@ -194,8 +201,8 @@ HMAC（K_mac）覆盖：本 extra field 数据区（AAD）+ 全部密文；MAC �
 
 | KdfId | 派生函数 | 默认迭代 | 说明 |
 |---|---|---|---|
-| 1 | SM3-PBKDF2-HMAC（RFC 8018） | 10_000 | 默认（国密） |
-| 2 | PBKDF2-HMAC-SHA256（RFC 8018） | 10_000 | 国际方案；netstandard2.0 下为纯 C# 循环实现 |
+| 1 | SM3-PBKDF2-HMAC（RFC 8018） | 200_000 | 默认（国密） |
+| 2 | PBKDF2-HMAC-SHA256（RFC 8018） | 200_000 | 国际方案；netstandard2.0 下为纯 C# 循环实现 |
 | 其它 | 自定义 | — | 读取端抛 UnsupportedFormatException；第三方经 IKdfProvider（SpecId）注册 |
 
 KDF 经 GeneralZipEncryptionRegistry.Kdfs 注册表解析；写侧由 ArchiveWriteOptions.KdfAlgorithmId

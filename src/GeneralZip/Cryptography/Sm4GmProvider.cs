@@ -26,7 +26,7 @@ public sealed class Sm4GmProvider : IEncryptionProvider
     private const int MacLength = 32;      // SM3 输出
 
     /// <summary>KDF 默认迭代次数（可由 options.KdfIterations 覆盖）。</summary>
-    public const int DefaultIterations = 10_000;
+    public const int DefaultIterations = KdfDefaults.Iterations;
 
     public string AlgorithmId => "SM4-GM";
 
@@ -39,6 +39,14 @@ public sealed class Sm4GmProvider : IEncryptionProvider
     public EntryEncryptionPlan PrepareWrite(EncryptionWriteContext context)
     {
         var iterations = context.KdfIterations > 0 ? context.KdfIterations : DefaultIterations;
+        if (!KdfDefaults.IsValid(iterations))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(context),
+                iterations,
+                $"KDF iterations must be within [{KdfDefaults.MinIterations}, {KdfDefaults.MaxIterations}] " +
+                "(see docs/CRYPTO-SPEC.md §3)");
+        }
         var salt = Kdf.RandomBytes(SaltLength);
         var iv = Kdf.RandomBytes(IvLength);
 

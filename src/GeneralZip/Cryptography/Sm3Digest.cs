@@ -19,6 +19,8 @@ public sealed class Sm3Digest
 
     private readonly uint[] _v = new uint[8];
     private readonly byte[] _buffer = new byte[64];
+    private readonly uint[] _w = new uint[68];
+    private readonly uint[] _wPrime = new uint[64];
     private int _bufferLength;
     private long _totalBytes;
     private bool _finalized;
@@ -26,6 +28,21 @@ public sealed class Sm3Digest
     public Sm3Digest()
     {
         Reset();
+    }
+
+    /// <summary>
+    /// 复制当前摘要状态（含缓冲与累计长度）。用于 HMAC 预计算 pad 中间态：
+    /// 每次 MAC 从已吸收 ipad/opad 的状态克隆，省掉两个分组的压缩。
+    /// </summary>
+    internal Sm3Digest Clone()
+    {
+        var clone = new Sm3Digest();
+        Array.Copy(_v, clone._v, 8);
+        Buffer.BlockCopy(_buffer, 0, clone._buffer, 0, _buffer.Length);
+        clone._bufferLength = _bufferLength;
+        clone._totalBytes = _totalBytes;
+        clone._finalized = _finalized;
+        return clone;
     }
 
     public void Reset()
@@ -121,8 +138,9 @@ public sealed class Sm3Digest
 
     private void Compress(byte[] block, int offset)
     {
-        var w = new uint[68];
-        var wPrime = new uint[64];
+        // 工作区复用实例字段：KDF 每次迭代要压缩数十个分组，逐块分配数组会成为主要开销
+        var w = _w;
+        var wPrime = _wPrime;
 
         for (var i = 0; i < 16; i++)
         {

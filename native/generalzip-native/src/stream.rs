@@ -143,7 +143,8 @@ impl Read for PushbackReader<'_> {
 fn compress_with<R: Read, W: Write>(codec: &str, level: u32, input: &mut R, output: &mut W) -> io::Result<()> {
     match codec {
         "bzip2" => {
-            let mut encoder = bzip2::write::BzEncoder::new(output, bzip2::Compression::default());
+            // bzip2 块大小 1..9；0 = 未指定（默认 6）
+            let mut encoder = bzip2::write::BzEncoder::new(output, clamp_bzip2_level(level));
             io::copy(input, &mut encoder)?;
             encoder.finish().map(|_| ())
         }
@@ -164,7 +165,7 @@ fn compress_with<R: Read, W: Write>(codec: &str, level: u32, input: &mut R, outp
         "xz" => {
             // lzma-rs 0.3 的压缩为纯字面量（无匹配），复用 xz.rs 的 lzma_rust2 编码路径
             let mut buffered = BufReader::new(input);
-            crate::xz::xz_encode(&mut buffered, output)
+            crate::xz::xz_encode(&mut buffered, output, level)
         }
         "lzma-zip" => {
             // ZIP method 14 帧：ver(2) propsize(2) props(N) + LZMA1 流（带 EOPM）
@@ -260,6 +261,12 @@ fn clamp_zstd_level(level: u32) -> i32 {
     } else {
         (level as i32).clamp(1, 22)
     }
+}
+
+/// bzip2 块大小 1..9；0 = 未指定（默认 6）。
+fn clamp_bzip2_level(level: u32) -> bzip2::Compression {
+    let level = if level == 0 { 6 } else { level.clamp(1, 9) };
+    bzip2::Compression::new(level)
 }
 
 fn clamp_brotli_level(level: u32) -> u32 {

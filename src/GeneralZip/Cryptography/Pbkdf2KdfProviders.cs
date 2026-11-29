@@ -15,7 +15,7 @@ public sealed class Pbkdf2Sm3KdfProvider : IKdfProvider
     public string KdfId => "SM3-PBKDF2";
 
     /// <summary>规范默认迭代次数。</summary>
-    public const int DefaultIterations = 10_000;
+    public const int DefaultIterations = KdfDefaults.Iterations;
 
     public byte[] Derive(string password, byte[] salt, int iterations, int outputLength)
         => Kdf.Pbkdf2Sm3(password, salt, iterations <= 0 ? DefaultIterations : iterations, outputLength);
@@ -32,7 +32,7 @@ public sealed class Pbkdf2Sha256KdfProvider : IKdfProvider
     public string KdfId => "PBKDF2-SHA256";
 
     /// <summary>规范默认迭代次数。</summary>
-    public const int DefaultIterations = 10_000;
+    public const int DefaultIterations = KdfDefaults.Iterations;
 
     public byte[] Derive(string password, byte[] salt, int iterations, int outputLength)
         => Pbkdf2HmacSha256(Encoding.UTF8.GetBytes(password), salt, iterations <= 0 ? DefaultIterations : iterations, outputLength);

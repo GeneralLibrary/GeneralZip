@@ -78,6 +78,7 @@ public class EventTests : IDisposable
                {
                    o.EncryptionAlgorithm = "SM4-GM";
                    o.Password = password;
+                   o.KdfIterations = TestSecrets.FastKdfIterations;
                }))
         {
             w.AddStream("need-pw.txt", new MemoryStream(new byte[1024]), 1024);
@@ -132,6 +133,7 @@ public class EventTests : IDisposable
                {
                    o.EncryptionAlgorithm = "SM4-GM";
                    o.Password = right;
+                   o.KdfIterations = TestSecrets.FastKdfIterations;
                }))
         {
             w.AddStream("r.txt", new MemoryStream(new byte[512]), 512);

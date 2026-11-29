@@ -75,14 +75,16 @@ internal sealed class NativeTempEncodeStream : Stream
 {
     private readonly Stream _destination;
     private readonly string _codec;
+    private readonly int _level;
     private readonly string _workPath;
     private FileStream? _work;
     private bool _finished;
 
-    public NativeTempEncodeStream(Stream destination, string codec)
+    public NativeTempEncodeStream(Stream destination, string codec, int level = 0)
     {
         _destination = destination;
         _codec = codec;
+        _level = level;
         _workPath = Path.Combine(Path.GetTempPath(), $"gzp-encode-{Guid.NewGuid():N}.work");
         _work = new FileStream(_workPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
     }
@@ -107,7 +109,7 @@ internal sealed class NativeTempEncodeStream : Stream
                 _work?.Dispose();
                 _work = null;
                 using var input = File.OpenRead(_workPath);
-                NativeCodecRouter.CompressStream(input, _destination, _codec, level: 6, CancellationToken.None);
+                NativeCodecRouter.CompressStream(input, _destination, _codec, _level, CancellationToken.None);
                 _destination.Flush();
             }
             finally
@@ -122,4 +124,19 @@ internal sealed class NativeTempEncodeStream : Stream
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
     public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
+/// <summary>
+/// 原生单文件编解码的流包装工厂（TAR.BZ2 与单文件格式共用）：
+/// 解压方向为临时解码流，压缩方向为缓冲编码流（Dispose 时按等级参数压缩落盘）。
+/// </summary>
+internal static class NativeCodecStreams
+{
+    public static Stream Wrap(string codec, Stream stream, bool decompress, int level = 0)
+    {
+        NativeCodecRouter.EnsureCore();
+        return decompress
+            ? new NativeTempDecodeStream(stream, codec)
+            : new NativeTempEncodeStream(stream, codec, level == 0 ? CodecLevels.DefaultFor(codec) : level);
+    }
 }

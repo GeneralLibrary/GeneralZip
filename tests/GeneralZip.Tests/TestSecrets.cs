@@ -30,4 +30,11 @@ internal static class TestSecrets
 
     /// <summary>构造一个"必然错误"的口令（与正确口令不同的确定性串）。</summary>
     public static string Wrong(string correct) => new('Z', correct.Length + 4);
+
+    /// <summary>
+    /// 测试用 KDF 迭代次数（规范下限）：默认值已提高到 20 万次，测试若沿用默认会让
+    /// 每个加密条目多花 0.3~0.6 秒。用例显式固定在下限，既保持快速，也覆盖下限边界；
+    /// 默认值本身由 <c>KdfTests.DefaultIterationsAreRaised</c> 单独断言。
+    /// </summary>
+    public const int FastKdfIterations = 1_000;
 }

@@ -225,6 +225,19 @@ public sealed class GZipFormat : SingleFileCodecFormat
     protected override Stream OpenCompress(Stream destination) =>
         new System.IO.Compression.GZipStream(destination, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true);
 
+    protected override Stream OpenCompress(Stream destination, CompressionLevelChoice level) =>
+        new System.IO.Compression.GZipStream(destination, MapLevel(level), leaveOpen: true);
+
+    private static System.IO.Compression.CompressionLevel MapLevel(CompressionLevelChoice level) => level switch
+    {
+        CompressionLevelChoice.NoCompression => System.IO.Compression.CompressionLevel.NoCompression,
+        CompressionLevelChoice.Fastest => System.IO.Compression.CompressionLevel.Fastest,
+#if NET8_0_OR_GREATER
+        CompressionLevelChoice.SmallestSize => System.IO.Compression.CompressionLevel.SmallestSize,
+#endif
+        _ => System.IO.Compression.CompressionLevel.Optimal,
+    };
+
     protected override bool MatchesPrefix(byte[] prefix, int length)
         => length >= 2 && prefix[0] == 0x1F && prefix[1] == 0x8B;
 
@@ -251,13 +264,8 @@ public sealed class BZip2Format : SingleFileCodecFormat
     protected override string? NativeCodecId => "bzip2";
 
     /// <summary>供 TAR.BZ2 包装：解压为临时解码流；压缩为缓冲编码流（Dispose 时落盘）。</summary>
-    internal static Stream WrapWithNative(string codec, Stream stream, bool decompress)
-    {
-        NativeCodecRouter.EnsureCore();
-        return decompress
-            ? new NativeTempDecodeStream(stream, codec)
-            : new NativeTempEncodeStream(stream, codec);
-    }
+    internal static Stream WrapWithNative(string codec, Stream stream, bool decompress, int level = 0)
+        => NativeCodecStreams.Wrap(codec, stream, decompress, level);
 }
 
 /// <summary>

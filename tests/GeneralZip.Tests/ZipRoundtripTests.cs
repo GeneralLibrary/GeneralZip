@@ -135,6 +135,7 @@ public class ZipRoundtripTests : IDisposable
                    o.EncryptionAlgorithm = algorithm;
                    o.Password = password;
                    o.AllowWeakZipCrypto = algorithm == "ZipCrypto";
+                   o.KdfIterations = TestSecrets.FastKdfIterations;
                }))
         {
             w.AddStream("secret/data.txt", new MemoryStream(payload), payload.Length);
@@ -178,6 +179,7 @@ public class ZipRoundtripTests : IDisposable
                {
                    o.EncryptionAlgorithm = algorithm;
                    o.Password = password;
+                   o.KdfIterations = TestSecrets.FastKdfIterations;
                }))
         {
             w.AddStream("t.bin", new MemoryStream(new byte[2048]), 2048);
@@ -235,6 +237,7 @@ public class ZipRoundtripTests : IDisposable
                {
                    o.EncryptionAlgorithm = "SM4-GM";
                    o.Password = password;
+                   o.KdfIterations = TestSecrets.FastKdfIterations;
                }))
         {
             w.AddStream("big.bin", new MemoryStream(payload), payload.Length);

@@ -73,7 +73,21 @@ public sealed class GeneralZipWriter : IDisposable, IAsyncDisposable
         }
         catch
         {
+            var volumes = stream is global::GeneralZip.Internal.VolumeSplitStream splitStream
+                ? splitStream.WrittenVolumes
+                : null;
             stream.Dispose();
+
+            // 创建阶段失败（例如加密选项被格式拒绝）不留下半成品：删除刚创建的归档/分卷。
+            if (volumes != null)
+            {
+                foreach (var volume in volumes)
+                {
+                    TryDeleteFile(volume);
+                }
+            }
+
+            TryDeleteFile(archivePath);
             throw;
         }
     }
@@ -103,9 +117,46 @@ public sealed class GeneralZipWriter : IDisposable, IAsyncDisposable
         return OpenOnStreamCore(output, format, options);
     }
 
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 清理失败不遮蔽原始异常
+        }
+    }
+
     private static GeneralZipWriter OpenOnStreamCore(Stream stream, IArchiveFormat format, ArchiveWriteOptions options)
     {
         var effective = options.CloneForFormat();
+
+        // 加密请求前置校验：格式规范本身没有加密字段（TAR/CPIO/GZ/BZ2/XZ/ZST/LZ4/BROTLI/ISO/CAB…）时，
+        // 静默产出未加密归档是最危险的失败模式（用户以为已加密）。此处直接拒绝，而不是忽略选项。
+        if (options.EncryptionAlgorithm != null || options.EncryptionProvider != null)
+        {
+            if (!format.Info.CanWriteEncrypted)
+            {
+                throw new UnsupportedFormatException(
+                    $"Format {format.Info.Name} does not support encrypted archives: its specification has no encryption field. " +
+                    "Use ZIP or 7z for encryption, or remove EncryptionAlgorithm/EncryptionProvider from the write options.");
+            }
+        }
+
+        // 只给口令、不给算法同样属于静默失效：没有任何加密会被执行。
+        if (options.EncryptionAlgorithm == null && options.EncryptionProvider == null && options.Password != null)
+        {
+            throw new ArgumentException(
+                "A password was supplied but no encryption algorithm was selected, so nothing would be encrypted. " +
+                "Set EncryptionAlgorithm (for example \"SM4-GM\" or \"WinZipAES256\") or EncryptionProvider, or remove the password.",
+                nameof(options));
+        }
+
         effective.EncryptionProvider = options.ResolveProvider(GeneralZipEncryptionRegistry.Default);
         var inner = format.OpenWrite(stream, effective);
         return new GeneralZipWriter(inner, options);

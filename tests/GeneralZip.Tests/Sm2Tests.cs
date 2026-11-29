@@ -227,6 +227,7 @@ public class Sm2GmAndKdfTests : IDisposable
             o.EncryptionAlgorithm = "SM4-GM";
             o.KdfAlgorithmId = "PBKDF2-SHA256";
             o.Password = password;
+            o.KdfIterations = TestSecrets.FastKdfIterations;
         }))
         {
             w.AddStream("data.bin", new MemoryStream(payload), payload.Length);
@@ -251,6 +252,7 @@ public class Sm2GmAndKdfTests : IDisposable
         {
             o.EncryptionAlgorithm = "SM4-GM";
             o.Password = password; // 不设 KdfAlgorithmId → 默认 SM3-PBKDF2
+            o.KdfIterations = TestSecrets.FastKdfIterations;
         }))
         {
             w.AddStream("a.bin", new MemoryStream(payload), payload.Length);
