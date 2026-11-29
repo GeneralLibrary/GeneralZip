@@ -23,6 +23,7 @@
 *.xz -text
 *.zst -text
 *.lz4 -text
+*.cab -text
 *.dll -text
 *.so -text
 *.dylib -text

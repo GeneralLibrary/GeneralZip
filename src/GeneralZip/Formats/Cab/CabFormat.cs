@@ -1,24 +1,30 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
+using System.Threading;
 using GeneralZip;
 using GeneralZip.Abstractions;
-using GeneralZip.Internal;
 
 namespace GeneralZip.Formats.Cab;
 
 /// <summary>
 /// CAB（Microsoft Cabinet）读取，纯 C# 自研，只读。
-/// 支持存储方式 NONE（typeCompress=0）；MSZIP/LZX/Quantum 需跨块共享 32K 历史窗口的
-/// 专有解码器，明确报不支持。写入不支持。
+/// 支持存储方式 NONE（typeCompress=0）、MSZIP（typeCompress=1，块内 raw deflate + 共享 32 KiB 历史窗口）
+/// 与 LZX（typeCompress=3，窗口 32 KiB..2 MiB，含 verbatim/aligned/uncompressed 块与 Intel E8 还原）。
+/// 支持 arbitrary-entry-offset、正向 Seek 与回退重解；多卷 CAB 与 Quantum（typeCompress=2）不支持。
+/// 写入不支持。
 /// </summary>
 public sealed class CabFormat : IArchiveFormat
 {
+    private const string FormatDescription =
+        "Microsoft Cabinet, read-only (NONE/MSZIP/LZX folders; Quantum unsupported)";
+
     public ArchiveFormatInfo Info { get; } = new(
         "CAB", new[] { ".cab" },
         FormatCapabilities.Read | FormatCapabilities.SeekableRead,
-        "Microsoft Cabinet, read-only (NONE/stored folders; MSZIP/LZX unsupported)");
+        FormatDescription);
 
     public bool MatchesSignature(Stream stream)
     {
@@ -62,16 +68,60 @@ public sealed class CabFormat : IArchiveFormat
 
     internal sealed class CabReader : IArchiveReader
     {
+        private const int MaxBlockSize = 32768;
+        private const int CompressionNone = 0;
+        private const int CompressionMsZip = 1;
+        private const int CompressionQuantum = 2;
+        private const int CompressionLzx = 3;
+
         private readonly Stream _stream;
         private readonly bool _ownsStream;
+        private readonly long _streamLength;
+        private readonly object _ioLock = new();
         private readonly List<(CabFolder folder, IArchiveEntry entry)> _entries = new();
+
+        private sealed class CabDataBlock
+        {
+            public long PayloadOffset;
+            public int PayloadLength;
+            public int UncompressedLength;
+            public long VirtualOffset;
+        }
 
         private sealed class CabFolder
         {
             public long DataOffset;
-            public long DataLength; // 各块 payload 之和（虚拟长度）
             public ushort CompressionType;
-            public List<(long payloadOffset, int payloadLen)> Blocks { get; } = new();
+            public long UncompressedLength;
+            public List<CabDataBlock> Blocks { get; } = new();
+
+            public int Method => CompressionType & 0x000F;
+            public int WindowBits => (CompressionType >> 8) & 0x1F;
+
+            public int FindBlock(long virtualOffset)
+            {
+                var lo = 0;
+                var hi = Blocks.Count - 1;
+                while (lo <= hi)
+                {
+                    var mid = (lo + hi) >> 1;
+                    var block = Blocks[mid];
+                    if (virtualOffset < block.VirtualOffset)
+                    {
+                        hi = mid - 1;
+                    }
+                    else if (virtualOffset >= block.VirtualOffset + block.UncompressedLength)
+                    {
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        return mid;
+                    }
+                }
+
+                return -1;
+            }
         }
 
         private sealed class CabFileData
@@ -80,6 +130,7 @@ public sealed class CabFormat : IArchiveFormat
             public long Size;
             public long OffsetInFolder;
             public DateTimeOffset MTime;
+            public CabFolder Folder = null!;
             public bool IsDirectory => (Attribs & 0x10) != 0; // A_NAME_IS_DIRECTORY
             public ushort Attribs;
         }
@@ -88,149 +139,229 @@ public sealed class CabFormat : IArchiveFormat
         {
             _stream = stream;
             _ownsStream = ownsStream;
+            _streamLength = stream.Length;
 
-            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-            stream.Position = 0;
-
-            // CFHEADER
-            if (reader.ReadBytes(4).Length < 4)
+            if (_streamLength < 36)
             {
                 throw new ArchiveCorruptedException("CAB: truncated header");
             }
 
+            stream.Position = 0;
+
+            // CFHEADER（固定 36 字节）
+            var signature = new byte[4];
+            ReadExactly(stream, signature, 0, 4);
+            if (signature[0] != (byte)'M' || signature[1] != (byte)'S' ||
+                signature[2] != (byte)'C' || signature[3] != (byte)'F')
+            {
+                throw new ArchiveCorruptedException("CAB: bad signature");
+            }
+
             stream.Position = 4;
-            _ = reader.ReadUInt32(); // reserved1
-            _ = reader.ReadUInt32(); // cbCabinet
-            _ = reader.ReadUInt32(); // reserved2
-            var coffFiles = reader.ReadUInt32();
-            _ = reader.ReadUInt32(); // reserved3
-            var verMinor = reader.ReadByte();
-            var verMajor = reader.ReadByte();
-            var cFolders = reader.ReadUInt16();
-            var cFiles = reader.ReadUInt16();
-            var flags = reader.ReadUInt16();
-            _ = reader.ReadUInt16(); // setID
-            _ = reader.ReadUInt16(); // iCabinet
+            _ = ReadU32(stream); // reserved1
+            _ = ReadU32(stream); // cbCabinet（仅作参考；个别写入器给出的值略大于实际文件长度）
+            _ = ReadU32(stream); // reserved2
+            var coffFiles = ReadU32(stream);
+            _ = ReadU32(stream); // reserved3
+            var verMinor = ReadByteOrCorrupt(stream);
+            var verMajor = ReadByteOrCorrupt(stream);
+            var cFolders = ReadU16(stream);
+            var cFiles = ReadU16(stream);
+            var flags = ReadU16(stream);
+            _ = ReadU16(stream); // setID
+            _ = ReadU16(stream); // iCabinet
 
             if (verMajor < 1 || verMajor > 3)
             {
                 throw new UnsupportedFormatException($"CAB: unsupported version {verMajor}.{verMinor}");
             }
 
-            // flags bit2 = RESERVE：跳过保留区与多卷字符串
+            // 可选保留区（RESERVE 标志）：cbCFHeader(2) + cbCFFolder(1) + cbCFData(1) + 保留头
+            int headerReserve = 0;
+            int folderReserve = 0;
+            int dataReserve = 0;
             if ((flags & 0x0004) != 0)
             {
-                var headerReserve = reader.ReadUInt16();
-                var folderReserve = reader.ReadUInt16();
-                var dataReserve = reader.ReadUInt16();
-                stream.Position += headerReserve;
-                if ((flags & 0x0001) != 0) // prev cabinet
-                {
-                    while (reader.ReadByte() != 0) { }
-                    while (reader.ReadByte() != 0) { }
-                }
+                headerReserve = ReadU16(stream);
+                folderReserve = ReadByteOrCorrupt(stream);
+                dataReserve = ReadByteOrCorrupt(stream);
+                SkipBytes(stream, headerReserve, "header reserve");
+            }
 
-                if ((flags & 0x0002) != 0) // next cabinet
-                {
-                    while (reader.ReadByte() != 0) { }
-                    while (reader.ReadByte() != 0) { }
-                }
+            // 多卷 CAB 的前/后卷字符串（本读取器不支持跨卷，仅跳过）
+            if ((flags & 0x0001) != 0) // prev cabinet
+            {
+                SkipCString(stream);
+                SkipCString(stream);
+            }
+
+            if ((flags & 0x0002) != 0) // next cabinet
+            {
+                SkipCString(stream);
+                SkipCString(stream);
             }
 
             // CFFOLDER × cFolders
             var folders = new CabFolder[cFolders];
             for (var i = 0; i < cFolders; i++)
             {
-                var dataStart = reader.ReadUInt32();
-                var cDataBlocks = reader.ReadUInt16();
-                var typeCompress = reader.ReadUInt16();
+                var dataStart = ReadU32(stream);
+                var cDataBlocks = ReadU16(stream);
+                var typeCompress = ReadU16(stream);
 
-                if ((flags & 0x0004) != 0)
+                if (folderReserve > 0)
                 {
-                    // folderReserve 在 header 解析期才知道：此处无字段（保留区仅存在于第一个 CFFOLDER 之前的布局约定中）
+                    SkipBytes(stream, folderReserve, "folder reserve");
                 }
 
-                folders[i] = new CabFolder
+                var method = typeCompress & 0x000F;
+                if (method == CompressionQuantum)
+                {
+                    throw new UnsupportedFormatException(
+                        "CAB: Quantum compression (method 2) is not supported; " +
+                        "only NONE/MSZIP/LZX folders can be read.");
+                }
+
+                if (method != CompressionNone && method != CompressionMsZip && method != CompressionLzx)
+                {
+                    throw new UnsupportedFormatException(
+                        $"CAB: unsupported compression method {method} (expected NONE/MSZIP/LZX)");
+                }
+
+                if (method == CompressionLzx)
+                {
+                    var windowBits = (typeCompress >> 8) & 0x1F;
+                    if (windowBits < 15 || windowBits > 21)
+                    {
+                        throw new UnsupportedFormatException(
+                            $"CAB: LZX window of {windowBits} bits is not supported (expected 15..21)");
+                    }
+                }
+
+                var folder = new CabFolder
                 {
                     DataOffset = dataStart,
                     CompressionType = typeCompress,
-                    // DataLength 在解析 CFDATA 块序列后填充（见下）
                 };
-                folders[i].DataLength = SumFolderData(stream, dataStart, cDataBlocks, typeCompress, folders[i]);
+
+                if (cDataBlocks > 0)
+                {
+                    if (dataStart >= _streamLength)
+                    {
+                        throw new ArchiveCorruptedException("CAB: folder data offset is beyond the stream");
+                    }
+
+                    ReadFolderBlocks(folder, cDataBlocks, dataReserve);
+                }
+
+                folders[i] = folder;
             }
 
             // CFFILE × cFiles（自 coffFiles 顺序排列）
-            stream.Position = coffFiles;
-            for (var i = 0; i < cFiles; i++)
+            if (cFiles > 0)
             {
-                var size = reader.ReadUInt32();
-                var offsetInFolder = reader.ReadUInt32();
-                var folderIndex = reader.ReadUInt16();
-                var date = reader.ReadUInt16();
-                var time = reader.ReadUInt16();
-                var attribs = reader.ReadUInt16();
-
-                var nameBytes = new List<byte>();
-                byte b;
-                while ((b = reader.ReadByte()) != 0)
+                if (coffFiles >= _streamLength)
                 {
-                    nameBytes.Add(b);
+                    throw new ArchiveCorruptedException("CAB: file table offset is beyond the stream");
                 }
 
-                var name = Encoding.UTF8.GetString(nameBytes.ToArray());
-
-                if (folderIndex == 0xFFFD || folderIndex == 0xFFFE || folderIndex == 0xFFFF)
+                stream.Position = coffFiles;
+                for (var i = 0; i < cFiles; i++)
                 {
-                    continue; // 跨卷 continued 文件：本卷不完整
+                    var size = ReadU32(stream);
+                    var offsetInFolder = ReadU32(stream);
+                    var folderIndex = ReadU16(stream);
+                    var date = ReadU16(stream);
+                    var time = ReadU16(stream);
+                    var attribs = ReadU16(stream);
+
+                    var name = ReadCString(stream);
+
+                    // 跨卷 continuation 文件：本卷不完整，跳过（多卷 CAB 不支持）
+                    if (folderIndex == 0xFFFD || folderIndex == 0xFFFE || folderIndex == 0xFFFF)
+                    {
+                        continue;
+                    }
+
+                    if (folderIndex >= folders.Length)
+                    {
+                        throw new ArchiveCorruptedException($"CAB: folder index {folderIndex} out of range");
+                    }
+
+                    var folder = folders[folderIndex];
+                    var data = new CabFileData
+                    {
+                        Name = name,
+                        Size = size,
+                        OffsetInFolder = offsetInFolder,
+                        Attribs = attribs,
+                        Folder = folder,
+                        MTime = DecodeDosDateTime(date, time),
+                    };
+                    _entries.Add((folder, new CabEntryView(data)));
                 }
-
-                if (folderIndex >= folders.Length)
-                {
-                    throw new ArchiveCorruptedException($"CAB: folder index {folderIndex} out of range");
-                }
-
-                var folder = folders[folderIndex];
-                if ((folder.CompressionType & 0x000F) != 0)
-                {
-                    throw new UnsupportedFormatException(
-                        $"CAB folder uses compression method {(folder.CompressionType & 0x000F)} (MSZIP/LZX/Quantum). " +
-                        "GeneralZip supports NONE (stored) CAB folders only.");
-                }
-
-                var data = new CabFileData
-                {
-                    Name = name,
-                    Size = size,
-                    OffsetInFolder = offsetInFolder,
-                    Attribs = attribs,
-                    MTime = DecodeDosDateTime(date, time),
-                };
-                _entries.Add((folder, new CabEntryView(data, Format)));
             }
         }
 
         /// <summary>
-        /// 顺序扫 CFDATA 块：记录每块 payload 的物理位置（块头 12 字节之后），
-        /// 返回虚拟总长。NONE：payload 即原始数据。
+        /// 顺序读取一个 folder 的 CFDATA 块头，记录各块 payload 的物理位置与未压缩长度。
         /// </summary>
-        private long SumFolderData(Stream s, long dataStart, ushort cDataBlocks, ushort typeCompress, CabFolder folder)
+        private void ReadFolderBlocks(CabFolder folder, ushort cDataBlocks, int dataReserve)
         {
-            var pos = s.Position;
-            long total = 0;
-            s.Position = dataStart;
+            _stream.Position = folder.DataOffset;
+            long uncompressedTotal = 0;
             for (var i = 0; i < cDataBlocks; i++)
             {
-                s.Position += 4; // checksum
-                var cbData = ReadU16(s);
-                var cbUncomp = ReadU16(s);
-                var payloadOffset = s.Position;
-                folder.Blocks.Add((payloadOffset, cbUncomp));
-                total += cbUncomp;
-                s.Position += cbData;
+                var csum = ReadU32(_stream);
+                var cbData = ReadU16(_stream);
+                var cbUncomp = ReadU16(_stream);
+                _ = csum; // 校验和可选；读取器不做强校验（与既往行为一致）
+
+                if (cbUncomp > MaxBlockSize)
+                {
+                    throw new ArchiveCorruptedException(
+                        $"CAB: CFDATA uncompressed size {cbUncomp} exceeds 32 KiB");
+                }
+
+                if (dataReserve > 0)
+                {
+                    SkipBytes(_stream, dataReserve, "data reserve");
+                }
+
+                var payloadOffset = _stream.Position;
+                if (cbData > 0 && payloadOffset + cbData > _streamLength)
+                {
+                    throw new ArchiveCorruptedException("CAB: CFDATA payload exceeds the stream length");
+                }
+
+                if (folder.Method == CompressionNone && cbUncomp > cbData)
+                {
+                    throw new ArchiveCorruptedException(
+                        "CAB: stored CFDATA block is shorter than its declared uncompressed size");
+                }
+
+                folder.Blocks.Add(new CabDataBlock
+                {
+                    PayloadOffset = payloadOffset,
+                    PayloadLength = cbData,
+                    UncompressedLength = cbUncomp,
+                    VirtualOffset = uncompressedTotal,
+                });
+                uncompressedTotal += cbUncomp;
+                _stream.Position = payloadOffset + cbData;
             }
 
-            s.Position = pos;
-            return total;
+            folder.UncompressedLength = uncompressedTotal;
+        }
+
+        /// <summary>读取一个 CFDATA 块 payload 到指定缓冲区。</summary>
+        private void ReadBlockPayload(CabDataBlock block, byte[] buffer)
+        {
+            lock (_ioLock)
+            {
+                _stream.Position = block.PayloadOffset;
+                ReadExactly(_stream, buffer, 0, block.PayloadLength);
+            }
         }
 
         private static ushort ReadU16(Stream s)
@@ -239,10 +370,90 @@ public sealed class CabFormat : IArchiveFormat
             var hi = s.ReadByte();
             if (hi < 0)
             {
-                throw new EndOfStreamException();
+                throw new ArchiveCorruptedException("CAB: unexpected end of stream");
             }
 
             return (ushort)(lo | (hi << 8));
+        }
+
+        private static uint ReadU32(Stream s)
+        {
+            var b0 = s.ReadByte();
+            var b1 = s.ReadByte();
+            var b2 = s.ReadByte();
+            var b3 = s.ReadByte();
+            if (b3 < 0)
+            {
+                throw new ArchiveCorruptedException("CAB: unexpected end of stream");
+            }
+
+            return (uint)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+        }
+
+        private static int ReadByteOrCorrupt(Stream s)
+        {
+            var b = s.ReadByte();
+            if (b < 0) throw new ArchiveCorruptedException("CAB: unexpected end of stream");
+            return b;
+        }
+
+        private static void ReadExactly(Stream s, byte[] buffer, int offset, int count)
+        {
+            var total = 0;
+            while (total < count)
+            {
+                var n = s.Read(buffer, offset + total, count - total);
+                if (n <= 0)
+                {
+                    throw new ArchiveCorruptedException("CAB: unexpected end of stream");
+                }
+
+                total += n;
+            }
+        }
+
+        private static void SkipBytes(Stream s, int count, string what)
+        {
+            if (count <= 0) return;
+            if (s.Position + count > s.Length)
+            {
+                throw new ArchiveCorruptedException($"CAB: truncated {what}");
+            }
+
+            s.Position += count;
+        }
+
+        private static string ReadCString(Stream stream)
+        {
+            var bytes = new List<byte>();
+            while (true)
+            {
+                var b = stream.ReadByte();
+                if (b == 0) break;
+                if (b < 0) throw new ArchiveCorruptedException("CAB: unterminated string");
+                bytes.Add((byte)b);
+                if (bytes.Count > 65535)
+                {
+                    throw new ArchiveCorruptedException("CAB: unterminated string");
+                }
+            }
+
+            return Encoding.UTF8.GetString(bytes.ToArray());
+        }
+
+        private static void SkipCString(Stream stream)
+        {
+            var length = 0;
+            while (true)
+            {
+                var b = stream.ReadByte();
+                if (b == 0) return;
+                if (b < 0) throw new ArchiveCorruptedException("CAB: unterminated string");
+                if (++length > 65535)
+                {
+                    throw new ArchiveCorruptedException("CAB: unterminated string");
+                }
+            }
         }
 
         private static DateTimeOffset DecodeDosDateTime(ushort date, ushort time)
@@ -266,7 +477,7 @@ public sealed class CabFormat : IArchiveFormat
         public ArchiveFormatInfo Format { get; } = new(
             "CAB", new[] { ".cab" },
             FormatCapabilities.Read | FormatCapabilities.SeekableRead,
-            "Microsoft Cabinet, read-only (NONE/stored folders; MSZIP/LZX unsupported)");
+            FormatDescription);
 
         public IReadOnlyList<IArchiveEntry> Entries => _entries.ConvertAll(e => e.entry);
 
@@ -274,7 +485,7 @@ public sealed class CabFormat : IArchiveFormat
 
         public Stream OpenEntryStream(IArchiveEntry entry)
         {
-            foreach (var (folder, view) in _entries)
+            foreach (var (_, view) in _entries)
             {
                 if (!ReferenceEquals(view, entry))
                 {
@@ -287,7 +498,15 @@ public sealed class CabFormat : IArchiveFormat
                     return Stream.Null;
                 }
 
-                return new CabinetFolderStream(this, _stream, folder, data.OffsetInFolder, data.Size);
+                if (data.OffsetInFolder < 0 ||
+                    data.Size < 0 ||
+                    data.OffsetInFolder + data.Size > data.Folder.UncompressedLength)
+                {
+                    throw new ArchiveCorruptedException(
+                        $"CAB: entry '{data.Name}' lies outside its folder data");
+                }
+
+                return new CabinetFolderStream(this, data.Folder, data.OffsetInFolder, data.Size);
             }
 
             throw new ArgumentException("Entry does not belong to this archive", nameof(entry));
@@ -311,74 +530,297 @@ public sealed class CabFormat : IArchiveFormat
         }
 
         /// <summary>
-        /// 文件夹数据流：把虚拟偏移（各块 payload 顺序拼接）翻译为物理偏移，
-        /// 跨块读取自动衔接。NONE 文件夹的 payload 即原始字节。
+        /// folder 数据流：把条目的虚拟偏移（拼接后的未压缩数据）翻译为 NONE 的物理偏移，
+        /// 或驱动 MSZIP/LZX 顺序解压。支持正向 Seek（丢弃输出）与回退（从块 0 重启解码器）。
         /// </summary>
         private sealed class CabinetFolderStream : Stream
         {
-            private readonly Stream _base;
+            private readonly CabReader _owner;
             private readonly CabFolder _folder;
-            private readonly long _start; // 条目在虚拟空间中的起点
+            private readonly long _start;   // 条目在 folder 虚拟空间中的起点
             private readonly long _length;
             private long _position;
 
-            public CabinetFolderStream(CabReader owner, Stream baseStream, CabFolder folder, long virtualStart, long length)
+            // MSZIP 状态
+            private int _msZipBlockIndex;
+            private int _msZipHistoryLength;
+            private int _msZipOutputPos;
+            private int _msZipOutputLength;
+            private byte[] _msZipPayload = Array.Empty<byte>();
+            private byte[] _msZipInput = Array.Empty<byte>();
+            private readonly byte[] _msZipHistory = new byte[MaxBlockSize];
+            private readonly byte[] _msZipOutput = new byte[MaxBlockSize * 2];
+
+            // LZX 状态
+            private CabPayloadReader? _lzxInput;
+            private LzxDecoder? _lzx;
+
+            // 解码器当前所在的 folder 虚拟位置
+            private long _decoderPosition;
+
+            public CabinetFolderStream(CabReader owner, CabFolder folder, long virtualStart, long length)
             {
-                _base = baseStream;
+                _owner = owner;
                 _folder = folder;
                 _start = virtualStart;
                 _length = length;
-                _position = 0;
-            }
 
-            private (long physOffset, int inBlock) Translate(long virtualOffset)
-            {
-                long acc = 0;
-                foreach (var (payloadOffset, payloadLen) in _folder.Blocks)
+                if (folder.Method == CompressionLzx)
                 {
-                    if (virtualOffset < acc + payloadLen)
-                    {
-                        return (payloadOffset + (virtualOffset - acc), (int)(virtualOffset - acc));
-                    }
-
-                    acc += payloadLen;
+                    _lzxInput = new CabPayloadReader(owner, folder);
+                    _lzx = new LzxDecoder(_lzxInput, folder.WindowBits, folder.UncompressedLength);
                 }
-
-                throw new ArchiveCorruptedException("CAB: virtual offset beyond folder data");
             }
 
             public override bool CanRead => true;
             public override bool CanSeek => true;
             public override bool CanWrite => false;
             public override long Length => _length;
-            public override long Position { get => _position; set => _position = value; }
+
+            public override long Position
+            {
+                get => _position;
+                set
+                {
+                    if (value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+                    _position = value;
+                }
+            }
 
             public override int Read(byte[] buffer, int offset, int count)
             {
-                var total = 0;
-                while (total < count && _position < _length)
+                if (count <= 0) return 0;
+                var remaining = _length - _position;
+                if (remaining <= 0) return 0;
+
+                var want = (int)Math.Min(count, remaining);
+                int read;
+                if (_folder.Method == CompressionNone)
                 {
-                    var (physOffset, inBlock) = Translate(_start + _position);
-                    var (_, payloadLen) = _folder.Blocks.Find(b => b.payloadOffset == physOffset - inBlock);
-                    var availableInBlock = payloadLen - inBlock;
-                    var want = (int)Math.Min(count - total, Math.Min(availableInBlock, _length - _position));
-                    if (want <= 0)
+                    read = ReadStored(buffer, offset, want);
+                }
+                else
+                {
+                    EnsureDecoderPosition(_start + _position);
+                    read = _folder.Method == CompressionMsZip
+                        ? ReadMsZip(buffer, offset, want)
+                        : _lzx!.Read(buffer, offset, want);
+                }
+
+                if (read <= 0 && want > 0)
+                {
+                    throw new ArchiveCorruptedException("CAB: compressed folder data ended unexpectedly");
+                }
+
+                _position += read;
+                _decoderPosition += read;
+                return read;
+            }
+
+            /// <summary>NONE：按块映射虚拟偏移到物理偏移后直接读取。</summary>
+            private int ReadStored(byte[] buffer, int offset, int count)
+            {
+                var total = 0;
+                while (total < count)
+                {
+                    var virtualOffset = _start + _position + total;
+                    var index = _folder.FindBlock(virtualOffset);
+                    if (index < 0)
                     {
-                        break;
+                        throw new ArchiveCorruptedException("CAB: virtual offset beyond folder data");
                     }
 
-                    _base.Position = physOffset;
-                    var read = _base.Read(buffer, offset + total, want);
-                    if (read <= 0)
+                    var block = _folder.Blocks[index];
+                    var inBlock = (int)(virtualOffset - block.VirtualOffset);
+                    var available = Math.Min(block.UncompressedLength - inBlock, count - total);
+                    if (available <= 0)
                     {
-                        break;
+                        throw new ArchiveCorruptedException("CAB: invalid stored block layout");
                     }
 
-                    _position += read;
-                    total += read;
+                    lock (_owner._ioLock)
+                    {
+                        _owner._stream.Position = block.PayloadOffset + inBlock;
+                        var n = _owner._stream.Read(buffer, offset + total, available);
+                        if (n <= 0)
+                        {
+                            throw new ArchiveCorruptedException("CAB: truncated stored block");
+                        }
+
+                        total += n;
+                    }
                 }
 
                 return total;
+            }
+
+            /// <summary>把解码器推进（或回退重启）到指定 folder 虚拟位置。</summary>
+            private void EnsureDecoderPosition(long target)
+            {
+                if (target < _decoderPosition)
+                {
+                    ResetDecoder();
+                }
+
+                var skip = target - _decoderPosition;
+                if (skip <= 0) return;
+
+                var scratch = new byte[8192];
+                while (skip > 0)
+                {
+                    var want = (int)Math.Min(skip, scratch.Length);
+                    var n = _folder.Method == CompressionMsZip
+                        ? ReadMsZip(scratch, 0, want)
+                        : _lzx!.Read(scratch, 0, want);
+                    if (n <= 0)
+                    {
+                        throw new ArchiveCorruptedException("CAB: folder data ended before the entry offset");
+                    }
+
+                    _decoderPosition += n;
+                    skip -= n;
+                }
+            }
+
+            private void ResetDecoder()
+            {
+                _decoderPosition = 0;
+                if (_folder.Method == CompressionMsZip)
+                {
+                    _msZipBlockIndex = 0;
+                    _msZipHistoryLength = 0;
+                    _msZipOutputPos = 0;
+                    _msZipOutputLength = 0;
+                }
+                else if (_folder.Method == CompressionLzx)
+                {
+                    _lzxInput!.Reset();
+                    _lzx = new LzxDecoder(_lzxInput, _folder.WindowBits, _folder.UncompressedLength);
+                }
+            }
+
+            /// <summary>
+            /// MSZIP：每个 CFDATA 块的 payload 以 ASCII "CK" 开头，其后是一条完整的 raw deflate 流。
+            /// 解压前拼一个 stored deflate 块来注入之前的 32 KiB 历史窗口，解压后丢弃注入部分。
+            /// </summary>
+            private int ReadMsZip(byte[] buffer, int offset, int count)
+            {
+                var total = 0;
+                while (total < count)
+                {
+                    if (_msZipOutputPos == _msZipOutputLength)
+                    {
+                        if (_msZipBlockIndex >= _folder.Blocks.Count)
+                        {
+                            break;
+                        }
+
+                        DecodeMsZipBlock();
+                    }
+
+                    var n = Math.Min(count - total, _msZipOutputLength - _msZipOutputPos);
+                    Buffer.BlockCopy(_msZipOutput, _msZipOutputPos, buffer, offset + total, n);
+                    _msZipOutputPos += n;
+                    total += n;
+                }
+
+                return total;
+            }
+
+            private void DecodeMsZipBlock()
+            {
+                var block = _folder.Blocks[_msZipBlockIndex++];
+                if (block.PayloadLength < 2)
+                {
+                    throw new ArchiveCorruptedException("CAB MSZIP: CFDATA block is too short for the CK signature");
+                }
+
+                if (block.UncompressedLength == 0)
+                {
+                    throw new UnsupportedFormatException(
+                        "CAB MSZIP: split CFDATA blocks (multi-volume cabinets) are not supported");
+                }
+
+                if (_msZipPayload.Length < block.PayloadLength)
+                {
+                    _msZipPayload = new byte[block.PayloadLength];
+                }
+
+                _owner.ReadBlockPayload(block, _msZipPayload);
+                if (_msZipPayload[0] != (byte)'C' || _msZipPayload[1] != (byte)'K')
+                {
+                    throw new ArchiveCorruptedException("CAB MSZIP: missing CK signature in CFDATA block");
+                }
+
+                var historyLength = _msZipHistoryLength;
+                var deflateLength = block.PayloadLength - 2;
+                var inputLength = 5 + historyLength + deflateLength;
+                if (_msZipInput.Length < inputLength)
+                {
+                    _msZipInput = new byte[inputLength];
+                }
+
+                // 合成 stored deflate 块：BFINAL=0、BTYPE=00、LEN/NLEN + 历史字节
+                var p = 0;
+                _msZipInput[p++] = 0;
+                _msZipInput[p++] = (byte)(historyLength & 0xFF);
+                _msZipInput[p++] = (byte)(historyLength >> 8);
+                var inverse = ~historyLength & 0xFFFF;
+                _msZipInput[p++] = (byte)(inverse & 0xFF);
+                _msZipInput[p++] = (byte)(inverse >> 8);
+                Buffer.BlockCopy(_msZipHistory, 0, _msZipInput, p, historyLength);
+                p += historyLength;
+                Buffer.BlockCopy(_msZipPayload, 2, _msZipInput, p, deflateLength);
+                p += deflateLength;
+
+                var expected = historyLength + block.UncompressedLength;
+                var produced = 0;
+                try
+                {
+                    using var input = new MemoryStream(_msZipInput, 0, p, writable: false);
+                    using var deflate = new DeflateStream(input, CompressionMode.Decompress);
+                    while (produced < expected)
+                    {
+                        var n = deflate.Read(_msZipOutput, produced, expected - produced);
+                        if (n <= 0) break;
+                        produced += n;
+                    }
+                }
+                catch (InvalidDataException ex)
+                {
+                    throw new ArchiveCorruptedException("CAB MSZIP: invalid deflate stream", null, ex);
+                }
+
+                if (produced != expected)
+                {
+                    throw new ArchiveCorruptedException(
+                        $"CAB MSZIP: block decompressed to {produced} bytes, expected {expected}");
+                }
+
+                // 保留最近 32 KiB 输出作为下一块的历史窗口
+                var blockOutput = historyLength;
+                var producedBlockBytes = block.UncompressedLength;
+                if (producedBlockBytes >= MaxBlockSize)
+                {
+                    Buffer.BlockCopy(_msZipOutput, blockOutput + producedBlockBytes - MaxBlockSize,
+                        _msZipHistory, 0, MaxBlockSize);
+                    _msZipHistoryLength = MaxBlockSize;
+                }
+                else
+                {
+                    var keep = Math.Min(_msZipHistoryLength, MaxBlockSize - producedBlockBytes);
+                    var drop = _msZipHistoryLength - keep;
+                    if (drop > 0)
+                    {
+                        Buffer.BlockCopy(_msZipHistory, drop, _msZipHistory, 0, keep);
+                    }
+
+                    Buffer.BlockCopy(_msZipOutput, blockOutput, _msZipHistory, keep, producedBlockBytes);
+                    _msZipHistoryLength = keep + producedBlockBytes;
+                }
+
+                _msZipOutputPos = blockOutput;
+                _msZipOutputLength = blockOutput + producedBlockBytes;
             }
 
             public override long Seek(long offset, SeekOrigin origin)
@@ -390,6 +832,12 @@ public sealed class CabFormat : IArchiveFormat
                     SeekOrigin.End => _length + offset,
                     _ => throw new ArgumentOutOfRangeException(nameof(origin)),
                 };
+
+                if (target < 0)
+                {
+                    throw new IOException("Cannot seek before the beginning of the CAB entry stream.");
+                }
+
                 _position = target;
                 return _position;
             }
@@ -397,11 +845,73 @@ public sealed class CabFormat : IArchiveFormat
             public override void Flush() { }
             public override void SetLength(long value) => throw new NotSupportedException();
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+            }
+        }
+
+        /// <summary>把 folder 中所有 CFDATA payload 当成一条连续的字节流供给 LZX 解码器。</summary>
+        private sealed class CabPayloadReader : ILzxInput
+        {
+            private readonly CabReader _owner;
+            private readonly CabFolder _folder;
+            private int _blockIndex;
+            private byte[] _buffer = Array.Empty<byte>();
+            private int _position;
+            private int _length;
+
+            public CabPayloadReader(CabReader owner, CabFolder folder)
+            {
+                _owner = owner;
+                _folder = folder;
+            }
+
+            public void Reset()
+            {
+                _blockIndex = 0;
+                _position = 0;
+                _length = 0;
+            }
+
+            public int Read(byte[] buffer, int offset, int count)
+            {
+                var total = 0;
+                while (total < count)
+                {
+                    if (_position == _length)
+                    {
+                        if (_blockIndex >= _folder.Blocks.Count)
+                        {
+                            break;
+                        }
+
+                        var block = _folder.Blocks[_blockIndex++];
+                        if (_buffer.Length < block.PayloadLength)
+                        {
+                            _buffer = new byte[block.PayloadLength];
+                        }
+
+                        _owner.ReadBlockPayload(block, _buffer);
+                        _position = 0;
+                        _length = block.PayloadLength;
+                        if (_length == 0) continue;
+                    }
+
+                    var n = Math.Min(count - total, _length - _position);
+                    Buffer.BlockCopy(_buffer, _position, buffer, offset + total, n);
+                    _position += n;
+                    total += n;
+                }
+
+                return total;
+            }
         }
 
         private sealed class CabEntryView : IArchiveEntry
         {
-            public CabEntryView(CabFileData data, ArchiveFormatInfo format)
+            public CabEntryView(CabFileData data)
             {
                 Data = data;
             }
