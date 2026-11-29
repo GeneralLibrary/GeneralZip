@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using GeneralZip.Formats.Cpio;
 
 namespace GeneralZip.Abstractions;
 
@@ -35,6 +36,9 @@ public sealed class ArchiveWriteOptions
 
     /// <summary>ZIP 条目压缩方法（其它格式忽略）。默认 Auto（Deflate）。</summary>
     public ZipCompressionMethodChoice ZipCompressionMethod { get; set; } = ZipCompressionMethodChoice.Auto;
+
+    /// <summary>CPIO 写入变体（其它格式忽略）。默认 <see cref="CpioWriteVariant.Newc"/>。</summary>
+    public CpioWriteVariant CpioVariant { get; set; } = CpioWriteVariant.Newc;
 
     /// <summary>
     /// 并行压缩的最大并发度（当前仅 ZIP 实现条目级分片并行：各条目压缩至独立临时分片，
@@ -99,6 +103,7 @@ public sealed class ArchiveWriteOptions
     {
         Level = Level,
         ZipCompressionMethod = ZipCompressionMethod,
+        CpioVariant = CpioVariant,
         MaxDegreeOfParallelism = MaxDegreeOfParallelism,
         VolumeSize = VolumeSize,
         EncryptionAlgorithm = EncryptionAlgorithm,

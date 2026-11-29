@@ -10,7 +10,9 @@ namespace GeneralZip.Formats.Cpio;
 /// <summary>
 /// CPIO 归档格式（纯 C# 自研，无第三方依赖）。
 /// 读取：SVR4 newc（"070701"）、CRC 变体（"070702"）、odc 旧 ASCII（"070707"）、portable binary（0x71C7）；
-/// 写入：newc（最通用，GNU cpio -H newc 互通）。符号链接以数据段承载目标路径（S_IFLNK）。
+/// 写入：newc / odc / portable binary 三种变体，由
+/// <see cref="ArchiveWriteOptions.CpioVariant"/> 选择（默认 newc，GNU cpio -H newc 互通）。
+/// 符号链接以数据段承载目标路径（S_IFLNK）。
 /// </summary>
 public sealed class CpioFormat : IArchiveFormat
 {
@@ -27,7 +29,7 @@ public sealed class CpioFormat : IArchiveFormat
     public ArchiveFormatInfo Info { get; } = new(
         "CPIO", new[] { ".cpio" },
         FormatCapabilities.Read | FormatCapabilities.Write | FormatCapabilities.SeekableRead,
-        "cpio: newc/odc/binary read, newc write");
+        "cpio: newc/odc/binary read+write");
 
     public bool MatchesSignature(Stream stream)
     {
@@ -75,7 +77,7 @@ public sealed class CpioFormat : IArchiveFormat
     }
 
     public IArchiveWriter OpenWrite(Stream stream, ArchiveWriteOptions options)
-        => new CpioWriter(stream, ownsStream: false);
+        => new CpioWriter(stream, ownsStream: false, options);
 
     // ---------- newc 头解析/序列化 ----------
 
@@ -297,7 +299,7 @@ public sealed class CpioFormat : IArchiveFormat
         public ArchiveFormatInfo Format { get; } = new(
             "CPIO", new[] { ".cpio" },
             FormatCapabilities.Read | FormatCapabilities.Write | FormatCapabilities.SeekableRead,
-            "cpio: newc/odc/binary read, newc write");
+            "cpio: newc/odc/binary read+write");
 
         public IReadOnlyList<IArchiveEntry> Entries => _entries.ConvertAll(e => e.entry);
 
@@ -373,28 +375,34 @@ public sealed class CpioFormat : IArchiveFormat
         public string? SymlinkTarget => null;
     }
 
-    // ---------- 写入器（newc） ----------
+    // ---------- 写入器（newc / odc / binary） ----------
 
     private sealed class CpioWriter : IArchiveWriter, IArchiveSymlinkWriter
     {
         private readonly Stream _output;
         private readonly bool _ownsStream;
-        private uint _ino = 300_000; // 任意起始 i-node
-        private long _bytesWritten;  // 绝对位置（newc 对齐按绝对位置计算）
+        private readonly CpioWriteVariant _variant;
+        private uint _ino;
+        private long _bytesWritten;  // 绝对写位置（newc 4 字节 / binary 2 字节对齐均按绝对位置计算）
         private bool _finished;
 
-        public CpioWriter(Stream output, bool ownsStream)
+        public CpioWriter(Stream output, bool ownsStream, ArchiveWriteOptions options)
         {
             _output = output;
             _ownsStream = ownsStream;
+            Options = options ?? new ArchiveWriteOptions();
+            _variant = Options.CpioVariant;
+            // newc 保持既有 i-node 起点；odc 的 c_ino 仅 6 位八进制、binary 的 c_ino 仅 16 位，
+            // 必须以小起点开始，否则第一条记录就会溢出。
+            _ino = _variant == CpioWriteVariant.Newc ? 300_000u : 1u;
         }
 
         public ArchiveFormatInfo Info { get; } = new(
             "CPIO", new[] { ".cpio" },
             FormatCapabilities.Read | FormatCapabilities.Write | FormatCapabilities.SeekableRead,
-            "cpio: newc/odc/binary read, newc write");
+            "cpio: newc/odc/binary read+write");
 
-        public ArchiveWriteOptions Options { get; } = new();
+        public ArchiveWriteOptions Options { get; }
 
         public void AddDirectoryEntry(string entryName, ArchiveEntryMetadata metadata)
             => WriteHeader(Normalize(entryName), SIfDir | 0x1EDu /*0755*/, 0, metadata);
@@ -431,26 +439,90 @@ public sealed class CpioFormat : IArchiveFormat
         }
 
         private void WriteHeader(string name, uint mode, long size, ArchiveEntryMetadata metadata)
+            => WriteHeader(name, mode, size, (metadata.LastWriteTime ?? DateTimeOffset.Now).ToUnixTimeSeconds());
+
+        /// <summary>按所选变体写出一条记录头 + 名称，并完成头部/名称之后的对齐。</summary>
+        private void WriteHeader(string name, uint mode, long size, long mtime)
         {
             var nameBytes = System.Text.Encoding.UTF8.GetBytes(name.Length == 0 ? "\0" : name + "\0");
-            var mtime = (metadata.LastWriteTime ?? DateTimeOffset.Now).ToUnixTimeSeconds();
 
-            var header = new System.Text.StringBuilder();
-            header.Append(MagicNewc);
-            foreach (var value in new long[]
+            switch (_variant)
             {
-                _ino++, mode, 0 /*uid*/, 0 /*gid*/, 1 /*nlink*/, mtime, size,
-                0 /*devmajor*/, 0, 0, 0, nameBytes.Length, 0 /*check*/,
-            })
-            {
-                header.Append(value.ToString("X8", CultureInfo.InvariantCulture));
+                case CpioWriteVariant.Odc:
+                {
+                    // "070707" + dev(6) ino(6) mode(6) uid(6) gid(6) nlink(6) rdev(6)
+                    //            mtime(11) namesize(6) filesize(11)
+                    var header = new System.Text.StringBuilder();
+                    header.Append(MagicOdc);
+                    header.Append(FormatOctal(0, 6));                 // c_dev
+                    header.Append(FormatOctal(_ino++, 6));            // c_ino
+                    header.Append(FormatOctal(mode, 6));              // c_mode
+                    header.Append(FormatOctal(0, 6));                 // c_uid
+                    header.Append(FormatOctal(0, 6));                 // c_gid
+                    header.Append(FormatOctal(1, 6));                 // c_nlink
+                    header.Append(FormatOctal(0, 6));                 // c_rdev
+                    header.Append(FormatOctal(mtime, 11));            // c_mtime
+                    header.Append(FormatOctal(nameBytes.Length, 6));  // c_namesize
+                    header.Append(FormatOctal(size, 11));             // c_filesize
+                    WriteRaw(System.Text.Encoding.ASCII.GetBytes(header.ToString()));
+                    WriteRaw(nameBytes);
+                    // odc 无对齐要求：名称后紧接数据，数据后紧接下一记录头。
+                    return;
+                }
+
+                case CpioWriteVariant.Binary:
+                {
+                    // 小端魔数 0x71C7 → 字节 0xC7,0x71；随后 12 个 u16 小端字段。
+                    var header = new byte[26];
+                    header[0] = 0xC7;
+                    header[1] = 0x71;
+                    WriteU16(header, 2, 0);                           // c_dev
+                    WriteU16(header, 4, (ushort)_ino++);              // c_ino
+                    WriteU16(header, 6, (ushort)mode);                // c_mode
+                    WriteU16(header, 8, 0);                           // c_uid
+                    WriteU16(header, 10, 0);                          // c_gid
+                    WriteU16(header, 12, 1);                          // c_nlink
+                    WriteU16(header, 14, 0);                          // c_rdev
+                    var mtime32 = ToUInt32Field(mtime, "mtime");
+                    WriteU16(header, 16, (ushort)(mtime32 >> 16));    // c_mtime 高 16 位
+                    WriteU16(header, 18, (ushort)(mtime32 & 0xFFFF)); // c_mtime 低 16 位
+                    WriteU16(header, 20, ToUInt16Field(nameBytes.Length, "namesize")); // c_namesize
+                    var size32 = ToUInt32Field(size, "filesize");
+                    WriteU16(header, 22, (ushort)(size32 >> 16));     // c_filesize 高 16 位
+                    WriteU16(header, 24, (ushort)(size32 & 0xFFFF));  // c_filesize 低 16 位
+                    WriteRaw(header);
+                    WriteRaw(nameBytes);
+                    // 与读取器一致：名称后把绝对位置对齐到 2 字节。
+                    Pad2();
+                    return;
+                }
+
+                default:
+                {
+                    var header = new System.Text.StringBuilder();
+                    header.Append(MagicNewc);
+                    foreach (var value in new long[]
+                    {
+                        _ino++, mode, 0 /*uid*/, 0 /*gid*/, 1 /*nlink*/, mtime, size,
+                        0 /*devmajor*/, 0, 0, 0, nameBytes.Length, 0 /*check*/,
+                    })
+                    {
+                        header.Append(value.ToString("X8", CultureInfo.InvariantCulture));
+                    }
+
+                    WriteRaw(System.Text.Encoding.ASCII.GetBytes(header.ToString()));
+                    WriteRaw(nameBytes);
+                    // newc 对齐：header+name 后按绝对位置补齐 4 字节。
+                    Pad4();
+                    return;
+                }
             }
+        }
 
-            var headerBytes = System.Text.Encoding.ASCII.GetBytes(header.ToString());
-            _output.Write(headerBytes, 0, headerBytes.Length);
-            _output.Write(nameBytes, 0, nameBytes.Length);
-            _bytesWritten += headerBytes.Length + nameBytes.Length;
-            Pad4();
+        private void WriteRaw(byte[] bytes)
+        {
+            _output.Write(bytes, 0, bytes.Length);
+            _bytesWritten += bytes.Length;
         }
 
         private void CopyData(Stream content, long size, CancellationToken ct)
@@ -471,14 +543,29 @@ public sealed class CpioFormat : IArchiveFormat
             }
 
             _bytesWritten += written;
-            Pad4();
+            PadForVariant();
         }
 
         private void WriteData(byte[] bytes)
         {
-            _output.Write(bytes, 0, bytes.Length);
-            _bytesWritten += bytes.Length;
-            Pad4();
+            WriteRaw(bytes);
+            PadForVariant();
+        }
+
+        /// <summary>数据后的对齐：newc 4 字节、binary 2 字节、odc 无填充。</summary>
+        private void PadForVariant()
+        {
+            switch (_variant)
+            {
+                case CpioWriteVariant.Odc:
+                    return;
+                case CpioWriteVariant.Binary:
+                    Pad2();
+                    return;
+                default:
+                    Pad4();
+                    return;
+            }
         }
 
         /// <summary>newc 对齐：按绝对写位置补齐 4 字节边界。</summary>
@@ -491,6 +578,58 @@ public sealed class CpioFormat : IArchiveFormat
             }
 
             _bytesWritten += pad;
+        }
+
+        /// <summary>portable binary 对齐：按绝对写位置补齐 2 字节边界（与读取器 AlignTo2 一致）。</summary>
+        private void Pad2()
+        {
+            if ((_bytesWritten & 1) == 0) return;
+            _output.WriteByte(0);
+            _bytesWritten++;
+        }
+
+        private static void WriteU16(byte[] buffer, int offset, ushort value)
+        {
+            buffer[offset] = (byte)(value & 0xFF);
+            buffer[offset + 1] = (byte)(value >> 8);
+        }
+
+        private static ushort ToUInt16Field(long value, string field)
+        {
+            if (value < 0 || value > ushort.MaxValue)
+            {
+                throw new IOException($"CPIO binary field {field} out of range: {value}");
+            }
+
+            return (ushort)value;
+        }
+
+        private static uint ToUInt32Field(long value, string field)
+        {
+            if (value < 0 || value > uint.MaxValue)
+            {
+                throw new IOException($"CPIO binary field {field} out of range: {value}");
+            }
+
+            return (uint)value;
+        }
+
+        /// <summary>odc 八进制字段：定宽、零填充；溢出时为明确错误而不是写出错位头。</summary>
+        private static string FormatOctal(long value, int width)
+        {
+            if (value < 0)
+            {
+                throw new IOException($"CPIO odc field cannot be negative: {value}");
+            }
+
+            var digits = Convert.ToString(value, 8);
+            if (digits.Length > width)
+            {
+                throw new IOException(
+                    $"CPIO odc field overflow: value {value} needs {digits.Length} octal digits (field width {width})");
+            }
+
+            return digits.PadLeft(width, '0');
         }
 
         private static string Normalize(string name)
@@ -509,20 +648,9 @@ public sealed class CpioFormat : IArchiveFormat
             if (_finished) return;
             _finished = true;
 
-            // trailer + 512 块对齐（GNU cpio 惯例）
-            var trailerName = System.Text.Encoding.UTF8.GetBytes(TrailerName + "\0");
-            var header = new System.Text.StringBuilder();
-            header.Append(MagicNewc);
-            foreach (var value in new long[] { _ino++, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, trailerName.Length, 0 })
-            {
-                header.Append(value.ToString("X8", CultureInfo.InvariantCulture));
-            }
-
-            var headerBytes = System.Text.Encoding.ASCII.GetBytes(header.ToString());
-            _output.Write(headerBytes, 0, headerBytes.Length);
-            _output.Write(trailerName, 0, trailerName.Length);
-            _bytesWritten += headerBytes.Length + trailerName.Length;
-            Pad4();
+            // trailer 记录（名称 TRAILER!!!，无数据）+ 512 字节块对齐（GNU cpio 惯例）
+            WriteHeader(TrailerName, 0, 0, 0L);
+            PadForVariant();
 
             var blockPad = (int)((512 - (_bytesWritten % 512)) % 512);
             for (var i = 0; i < blockPad; i++)
