@@ -433,8 +433,10 @@ public sealed class GeneralZipReader : IDisposable
                 "Stream-based readers share one underlying stream and cannot be reopened per worker.");
         }
 
-        // 目录条目顺序创建（避免并发建目录竞态）；文件条目按索引分片并行
+        // 目录条目顺序创建（避免并发建目录竞态）；文件条目按索引分片并行；
+        // 硬链接条目依赖"目标先解出"的归档顺序，并行分片会打乱先后 → 单独按序补齐
         var fileEntries = new List<(IArchiveEntry Entry, int Index)>();
+        var hardlinkEntries = new List<(IArchiveEntry Entry, int Index)>();
         for (var entryIndex = 0; entryIndex < _inner.Entries.Count; entryIndex++)
         {
             var entry = _inner.Entries[entryIndex];
@@ -459,6 +461,12 @@ public sealed class GeneralZipReader : IDisposable
                 || !GlobMatcher.Matches(entry.FullName, options.IncludePatterns, options.ExcludePatterns))
             {
                 result.SkippedCount++;
+                continue;
+            }
+
+            if (!testOnly && (entry as IArchiveHardlinkEntry)?.HardLinkTarget != null)
+            {
+                hardlinkEntries.Add((entry, entryIndex));
                 continue;
             }
 
@@ -556,6 +564,42 @@ public sealed class GeneralZipReader : IDisposable
         if (exceptions.Count > 0)
         {
             throw exceptions[0];
+        }
+
+        // 硬链接条目按归档顺序补齐：此时并行阶段已解出全部普通文件，链接目标必然存在
+        if (hardlinkEntries.Count > 0)
+        {
+            using var linkWorker = OpenWorkerReader();
+            foreach (var item in hardlinkEntries)
+            {
+                var entry = linkWorker.Entries[item.Index];
+                var targetPath = EntryPathResolver.Resolve(destinationDirectory!, entry, flatten: options.Flatten);
+                if (targetPath == null)
+                {
+                    var ex = new ArchiveException("Unsafe entry path (absolute path or path traversal); extraction denied", entry.FullName);
+                    RaiseEntryFailed(entry, ex);
+                    failures.Add(new FailedEntry(entry.FullName, ex));
+                    continue;
+                }
+
+                var linkResult = linkWorker.ExtractEntry(entry, targetPath, options, cancellationToken);
+                lock (result)
+                {
+                    result.ProcessedCount += linkResult.ProcessedCount;
+                    result.SkippedCount += linkResult.SkippedCount;
+                }
+
+                if (linkResult.Failures != null)
+                {
+                    failures.AddRange(linkResult.Failures);
+                }
+
+                if (linkResult.Aborted)
+                {
+                    result.Aborted = true;
+                    break;
+                }
+            }
         }
 
         result.Failures = failures;
@@ -666,7 +710,12 @@ public sealed class GeneralZipReader : IDisposable
                     }
                     else if (TryCreateSymlink(source, entry, finalPath!, rootDirectory, options))
                     {
-                        // 符号链接条目：按策略创建链接（或降级为普通文件写入目标文本）
+                        // 符号链接条目：按策略创建链接（或降级为普通文件写入目标路径文本）
+                    }
+                    else if (TryCopyHardlink(entry, finalPath!, rootDirectory, options))
+                    {
+                        // 硬链接条目（TAR typeflag '1' 无数据段）：内容自已解出的目标文件复制，
+                        // 不创建文件系统硬链接（规避跨卷/权限限制）
                     }
                     else
                     {
@@ -967,6 +1016,51 @@ public sealed class GeneralZipReader : IDisposable
     {
         var mode = (entry as IUnixEntry)?.UnixMode;
         return mode.HasValue && (mode.Value & 0xF000u) == 0xA000u;
+    }
+
+    /// <summary>
+    /// 硬链接条目提取：目标须为同包先前已解出的条目（tar 硬链接语义），内容自目标文件
+    /// 复制到本条目路径（不创建文件系统硬链接）。目标缺失/未解出时报错，走常规错误策略。
+    /// 非硬链接条目返回 false（调用方按普通文件写入）。
+    /// </summary>
+    private bool TryCopyHardlink(IArchiveEntry entry, string targetPath, string rootDirectory, ExtractionOptions options)
+    {
+        var linkTarget = (entry as IArchiveHardlinkEntry)?.HardLinkTarget;
+        if (string.IsNullOrEmpty(linkTarget))
+        {
+            return false;
+        }
+
+        // 硬链接条目无数据段：排空（空流）以防游标状态不一致
+        // （流由调用方打开，此处仅需保证路径安全后复制内容）
+        var sourcePath = EntryPathResolver.Resolve(rootDirectory, new NameOnlyEntry(linkTarget!), flatten: false)
+            ?? throw new ArchiveException("Hard link target path is unsafe; extraction denied", entry.FullName);
+
+        if (!File.Exists(sourcePath))
+        {
+            throw new ArchiveException(
+                $"Hard link target '{linkTarget}' has not been extracted yet (or was filtered out)", entry.FullName);
+        }
+
+        File.Copy(sourcePath, targetPath, overwrite: true);
+        return true;
+    }
+
+    /// <summary>仅承载条目名的轻量视图（供路径解析复用）。</summary>
+    private sealed class NameOnlyEntry : IArchiveEntry
+    {
+        public NameOnlyEntry(string fullName) => FullName = fullName;
+
+        public string FullName { get; }
+        public string Name => FullName;
+        public long Size => 0;
+        public long CompressedSize => -1;
+        public DateTimeOffset? LastWriteTime => null;
+        public bool IsDirectory => false;
+        public bool IsEncrypted => false;
+        public string? EncryptionAlgorithm => null;
+        public uint? Crc32 => null;
+        public string? Comment => null;
     }
 
     private void EnsureAttached()

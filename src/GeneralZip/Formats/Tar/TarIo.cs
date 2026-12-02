@@ -38,7 +38,12 @@ internal static class TarIo
 
 /// <summary>
 /// ustar/GNU tar 流式读取器（本组件自研实现，无第三方依赖）。
-/// 支持：普通文件 / 目录、ustar prefix 字段、GNU 'L' 长名称扩展。
+/// 支持：普通文件 / 目录、ustar prefix 字段、GNU 'L' 长名称与 'K' 长链接名扩展、
+/// PAX 扩展头（typeflag 'x'：path/linkpath/size 覆盖）与全局头（'g'，跳过）、
+/// 硬链接（'1'，数据段为空）、符号链接（'2'）、卷头（'V'，跳过）、
+/// `cat` 拼接的后续归档（跳过结束零填充后继续解析）。
+/// 稀疏条目（GNU 'S' 与 PAX GNU.sparse.* 键）以明确的
+/// <see cref="UnsupportedFormatException"/> 拒绝，避免静默错位。
 /// 游标语义：GetNextEntry 自动跳过上一条目数据；当前条目数据经
 /// <see cref="ReadCurrentEntryData"/> 顺序读取，完成后调用 <see cref="FinishCurrentEntry"/>。
 /// </summary>
@@ -47,6 +52,10 @@ internal sealed class TarStreamReader : IDisposable
     private readonly Stream _stream;
     private readonly Encoding _encoding;
     private string? _pendingLongName;
+    private string? _pendingLongLinkName;
+    private string? _pendingPaxPath;
+    private string? _pendingPaxLinkPath;
+    private long _pendingPaxSize = -1;
     private bool _eof;
     private bool _haveCurrent;
     private long _dataRemaining;
@@ -76,6 +85,14 @@ internal sealed class TarStreamReader : IDisposable
 
         var pendingName = _pendingLongName;
         _pendingLongName = null;
+        var pendingLinkName = _pendingLongLinkName;
+        _pendingLongLinkName = null;
+        var paxPath = _pendingPaxPath;
+        _pendingPaxPath = null;
+        var paxLinkPath = _pendingPaxLinkPath;
+        _pendingPaxLinkPath = null;
+        var paxSize = _pendingPaxSize;
+        _pendingPaxSize = -1;
 
         var header = ReadHeaderBlock();
         if (header == null)
@@ -89,11 +106,53 @@ internal sealed class TarStreamReader : IDisposable
             header.Name = pendingName;
         }
 
-        if (header.TypeFlag == (byte)'L') // GNU 长名称：数据段为下一条目真实名称
+        if (pendingLinkName != null)
         {
-            var longNameBytes = ReadDataBytes(header.Size);
-            _pendingLongName = _encoding.GetString(longNameBytes).TrimEnd('\0');
-            return GetNextEntry();
+            header.LinkName = pendingLinkName;
+        }
+
+        // PAX 覆盖优先级高于头部字段（与 bsdtar 一致）；GNU 'L' 名称最低。
+        if (paxPath != null)
+        {
+            header.Name = paxPath;
+        }
+
+        if (paxLinkPath != null)
+        {
+            header.LinkName = paxLinkPath;
+        }
+
+        if (paxSize >= 0 && !header.IsDirectory)
+        {
+            header.Size = paxSize;
+        }
+
+        switch ((char)header.TypeFlag)
+        {
+            case 'L': // GNU 长名称：数据段为下一条目真实名称
+                var longNameBytes = ReadDataBytes(header.Size);
+                _pendingLongName = _encoding.GetString(longNameBytes).TrimEnd('\0');
+                return GetNextEntry();
+            case 'K': // GNU 长链接名：数据段为下一条目的 linkname
+                var longLinkBytes = ReadDataBytes(header.Size);
+                _pendingLongLinkName = _encoding.GetString(longLinkBytes).TrimEnd('\0');
+                return GetNextEntry();
+            case 'x': // PAX 扩展头：数据段为 "len key=value\n" 记录，作用于下一条目
+                ParsePaxRecords(ReadDataBytes(header.Size), perFile: true);
+                return GetNextEntry();
+            case 'g': // PAX 全局头：本实现无消费的默认值，跳过
+                ParsePaxRecords(ReadDataBytes(header.Size), perFile: false);
+                return GetNextEntry();
+            case 'V': // ANSI vol1 卷头：纯元数据，跳过
+                SkipFully(header.Size);
+                SkipFully((512 - (header.Size % 512)) % 512);
+                return GetNextEntry();
+            case 'M': // GNU 多卷续卷条目：跨卷数据布局不同，拒绝而非错位
+                throw new UnsupportedFormatException(
+                    "GNU multi-volume TAR continuation entries ('M') are not supported");
+            case 'D': // GNU dumpdir 条目：增量备份布局，拒绝而非错位
+                throw new UnsupportedFormatException(
+                    "GNU dumpdir TAR entries ('D') are not supported");
         }
 
         if (header.IsDirectory && !header.Name.EndsWith("/", StringComparison.Ordinal))
@@ -186,17 +245,32 @@ internal sealed class TarStreamReader : IDisposable
     private TarHeaderInfo? ReadHeaderBlock()
     {
         var header = new byte[512];
-        if (!ReadExactly(header))
+        if (ReadExactly(header) == 0)
         {
             return null; // 流自然结束
         }
 
-        // 全零块 = 结束标记（消费第二个零块）
+        // 全零块 = 当前归档结束标记。GNU tar 会把结束填充补齐到 blocking factor
+        //（20 块 = 10240 字节）；`cat a.tar b.tar` 拼接时后续归档紧跟填充之后，
+        // 因此跳过全部零块——零块后干净到尾才算结束，紧跟的非零块视为下一归档的头。
         if (IsZeroBlock(header))
         {
-            ReadExactly(header);
-            _eof = true;
-            return null;
+            while (true)
+            {
+                var got = ReadExactly(header);
+                if (got == 0)
+                {
+                    _eof = true;
+                    return null;
+                }
+
+                if (got < 512)
+                {
+                    throw new ArchiveCorruptedException("TAR archive truncated mid-block");
+                }
+
+                if (!IsZeroBlock(header)) break;
+            }
         }
 
         if (header[257] != (byte)'u' || header[258] != (byte)'s' || header[259] != (byte)'t'
@@ -221,6 +295,13 @@ internal sealed class TarStreamReader : IDisposable
         if (typeFlag == 0 || typeFlag == (byte)'0')
         {
             info.IsDirectory = info.Name.EndsWith("/", StringComparison.Ordinal);
+            // GNU 稀疏 v1.0 以 PAX 头承载（'0' + GNU.sparse.* 键），在 ParsePaxRecords 拒绝；
+            // 此处额外识别老式头部内嵌稀疏标记，避免按普通文件错位读数据。
+            if (IsOldGnuSparseHeader(header))
+            {
+                throw new UnsupportedFormatException(
+                    "GNU sparse TAR entries are not supported");
+            }
         }
         else if (typeFlag == (byte)'5')
         {
@@ -231,9 +312,21 @@ internal sealed class TarStreamReader : IDisposable
             // 符号链接：目标在 linkname 字段，数据段通常为空
             info.IsDirectory = false;
         }
-        else if (typeFlag is (byte)'1' or (byte)'3' or (byte)'4' or (byte)'6')
+        else if (typeFlag == (byte)'1')
         {
-            throw new UnsupportedFormatException($"Unsupported TAR entry type '{(char)typeFlag}' (hard link/device file)");
+            // 硬链接：目标在 linkname 字段，数据段为空；内容由解压层从链接目标复制
+            info.IsDirectory = false;
+            info.Size = 0;
+        }
+        else if (typeFlag == (byte)'S')
+        {
+            // GNU 稀疏成员：数据段为 稀疏映射+分段数据 的自有布局，按普通文件读必错位
+            throw new UnsupportedFormatException(
+                "GNU sparse TAR entries ('S') are not supported");
+        }
+        else if (typeFlag is (byte)'3' or (byte)'4' or (byte)'6')
+        {
+            throw new UnsupportedFormatException($"Unsupported TAR entry type '{(char)typeFlag}' (device file/FIFO)");
         }
 
         // 校验和：头 148 字节 + 8 空格 + 后 356 字节
@@ -250,6 +343,71 @@ internal sealed class TarStreamReader : IDisposable
         }
 
         return info;
+    }
+
+    /// <summary>
+    /// 解析 PAX 扩展记录（"len key=value\n" 序列）。perFile 时 path/linkpath/size
+    /// 作用于下一条目；遇到 GNU.sparse.* 键（稀疏 v1.0/0.1）直接拒绝，避免静默错位。
+    /// </summary>
+    private void ParsePaxRecords(byte[] data, bool perFile)
+    {
+        var pos = 0;
+        while (pos + 1 < data.Length)
+        {
+            // 记录长度字段（含自身）以空格结尾
+            var space = Array.IndexOf(data, (byte)' ', pos);
+            if (space < 0) break;
+
+            var lenText = Encoding.ASCII.GetString(data, pos, space - pos);
+            if (!int.TryParse(lenText, out var recordLen) || recordLen <= 0 || pos + recordLen > data.Length)
+            {
+                break;
+            }
+
+            var record = _encoding.GetString(data, pos + lenText.Length + 1, recordLen - lenText.Length - 1);
+            var eq = record.IndexOf('=');
+            if (eq >= 0)
+            {
+                var key = record.Substring(0, eq);
+                // 尾部 \n 属记录分隔符；容忍粗糙写端遗留的尾部 \0
+                var value = record.Substring(eq + 1).TrimEnd('\n', '\0');
+
+                if (key.StartsWith("GNU.sparse.", StringComparison.Ordinal))
+                {
+                    throw new UnsupportedFormatException(
+                        "GNU sparse TAR entries (PAX GNU.sparse.* keys) are not supported");
+                }
+
+                if (perFile)
+                {
+                    switch (key)
+                    {
+                        case "path": _pendingPaxPath = value; break;
+                        case "linkpath": _pendingPaxLinkPath = value; break;
+                        case "size" when long.TryParse(value, out var size): _pendingPaxSize = size; break;
+                    }
+                }
+            }
+
+            pos += recordLen;
+        }
+    }
+
+    /// <summary>老式 GNU 稀疏标记：头部 magic 后缀 "ustar  \0"（GNU）且 linkname 区含稀疏映射特征。</summary>
+    private static bool IsOldGnuSparseHeader(byte[] header)
+    {
+        // GNU 稀疏老格式（--format=gnu）把稀疏映射塞进 linkname/size 头部区域，
+        // 特征是 magic 8 字节为 "ustar  \0"（GNU tar 而非 POSIX ustar\0 00）。
+        // POSIX ustar 魔数后两位是 "00"；GNU 是两个空格。
+        return header[263] == (byte)' ' && header[264] == (byte)' '
+               && header[345] != 0 && LooksLikeSparseMap(header, 157);
+    }
+
+    private static bool LooksLikeSparseMap(byte[] header, int offset)
+    {
+        // 稀疏映射形如 "offset/size," 序列：以十进制数字开头
+        var b = header[offset];
+        return b >= (byte)'0' && b <= (byte)'9';
     }
 
     private static bool IsZeroBlock(byte[] block)
@@ -314,7 +472,11 @@ internal sealed class TarStreamReader : IDisposable
         }
     }
 
-    private bool ReadExactly(byte[] buffer)
+    /// <summary>
+    /// 精确读满 buffer。返回实际读到的字节数：512 = 完整块；0 = 干净到流尾（自然结束）；
+    /// 不足 512 = 归档截断（调用方按损坏处理）。绝不以"读到 0 字节"冒充"读到完整块"。
+    /// </summary>
+    private int ReadExactly(byte[] buffer)
     {
         var total = 0;
         while (total < buffer.Length)
@@ -322,13 +484,13 @@ internal sealed class TarStreamReader : IDisposable
             var n = _stream.Read(buffer, total, buffer.Length - total);
             if (n <= 0)
             {
-                return total == 0; // 恰好读到流尾视为自然结束；半块视为损坏
+                return total; // 到流尾：返回已读量（0 = 自然结束）
             }
 
             total += n;
         }
 
-        return true;
+        return total;
     }
 
     public void Dispose()

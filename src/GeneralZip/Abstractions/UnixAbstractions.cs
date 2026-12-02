@@ -28,6 +28,17 @@ public interface IArchiveSymlinkWriter
     void AddSymlink(string entryName, string target, ArchiveEntryMetadata metadata);
 }
 
+/// <summary>
+/// 硬链接条目视图（可选能力接口）：TAR（typeflag '1'，linkname 携带目标）读取时实现。
+/// 解压语义：链接目标须为同包先前已解出的条目，内容自目标文件复制（不创建文件系统硬链接，
+/// 以规避跨卷/权限限制）。目标缺失时报 <see cref="ArchiveException"/>，走常规错误策略。
+/// </summary>
+public interface IArchiveHardlinkEntry
+{
+    /// <summary>硬链接目标（归档内另一条目的路径）；条目非硬链接时为 null。</summary>
+    string? HardLinkTarget { get; }
+}
+
 /// <summary>解压时的符号链接处理策略。</summary>
 public enum SymlinkPolicy
 {

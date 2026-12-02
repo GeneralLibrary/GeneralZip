@@ -134,10 +134,13 @@ public abstract class TarFormatBase : IArchiveFormat
     }
 }
 
-/// <summary>TAR entry view（ustar 携带 mode；typeflag '2' 为符号链接，目标在头部）。</summary>
-internal sealed class TarEntryView : IArchiveEntry, IUnixEntry
+/// <summary>
+/// TAR entry view（ustar 携带 mode；typeflag '2' 为符号链接、'1' 为硬链接，目标在头部）。
+/// </summary>
+internal sealed class TarEntryView : IArchiveEntry, IUnixEntry, IArchiveHardlinkEntry
 {
-    public TarEntryView(string fullName, long size, DateTimeOffset? mtime, bool isDirectory, int mode, string? linkName)
+    public TarEntryView(string fullName, long size, DateTimeOffset? mtime, bool isDirectory, int mode,
+        string? linkName, string? hardLinkTarget = null)
     {
         FullName = fullName;
         Size = size;
@@ -146,6 +149,7 @@ internal sealed class TarEntryView : IArchiveEntry, IUnixEntry
         var type = linkName != null ? 0xA000u : isDirectory ? 0x4000u : 0x8000u;
         UnixMode = type | (unchecked((uint)mode) & 0x0FFFu);
         SymlinkTarget = linkName;
+        HardLinkTarget = hardLinkTarget;
     }
 
     public string FullName { get; }
@@ -170,6 +174,8 @@ internal sealed class TarEntryView : IArchiveEntry, IUnixEntry
     public uint? UnixMode { get; }
 
     public string? SymlinkTarget { get; }
+
+    public string? HardLinkTarget { get; }
 }
 
 /// <summary>TAR reader (over a decompression wrapper stream).</summary>
@@ -206,7 +212,8 @@ internal sealed class TarReader : IArchiveReader
                     entry.ModTime == default ? null : entry.ModTime,
                     name.EndsWith("/", StringComparison.Ordinal),
                     entry.Mode,
-                    entry.TypeFlag == (byte)'2' ? entry.LinkName : null));
+                    entry.TypeFlag == (byte)'2' ? entry.LinkName : null,
+                    entry.TypeFlag == (byte)'1' ? entry.LinkName : null));
             }
         }
 
@@ -538,7 +545,7 @@ public sealed class TarGzFormat : TarFormatBase
     }
 
     protected override Stream WrapDecompress(Stream source) =>
-        new System.IO.Compression.GZipStream(source, System.IO.Compression.CompressionMode.Decompress, leaveOpen: true);
+        new Formats.Codecs.MultiMemberGZipStream(source);
 
     protected override Stream WrapCompress(Stream destination) =>
         new System.IO.Compression.GZipStream(destination, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true);
