@@ -27,7 +27,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        # Run managed macOS tests on macos-15-intel so phase 1 only contends
+        # for one macOS arm64 runner (native-core osx-arm64); arm64 .NET +
+        # native execution is still exercised by integration (osx-arm64).
+        os: [ ubuntu-latest, windows-latest, macos-15-intel ]
 
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +107,7 @@ jobs:
             target: x86_64-unknown-linux-musl
             use-dlltool-shim: false
           - rid: osx-x64
-            os: macos-latest
+            os: macos-15-intel
             toolchain: stable
             target: x86_64-apple-darwin
             use-dlltool-shim: false

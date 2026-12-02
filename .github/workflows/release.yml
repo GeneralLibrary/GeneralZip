@@ -86,7 +86,7 @@ jobs:
             rar: true
             static-crt: true
           - rid: osx-x64
-            os: macos-latest
+            os: macos-15-intel
             toolchain: stable
             target: x86_64-apple-darwin
             use-dlltool-shim: false

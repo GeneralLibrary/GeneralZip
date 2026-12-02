@@ -84,6 +84,7 @@ internal sealed class LzxDecoder
     private readonly byte[] _alignedLen = new byte[AlignedNumElements + 64];
     private readonly ushort[] _alignedTable = new ushort[AlignedTableSize];
     private bool _lengthTreeEmpty;
+    private bool _alignedTreeEmpty;
 
     // 解码状态
     private uint _r0 = 1;
@@ -261,9 +262,18 @@ internal sealed class LzxDecoder
                     _alignedLen[i] = (byte)ReadBits(3);
                 }
 
+                _alignedTreeEmpty = false;
                 if (!MakeDecodeTable(AlignedNumElements, AlignedTableBits, _alignedLen, _alignedTable))
                 {
-                    throw Corrupt("invalid LZX aligned offset tree");
+                    for (var i = 0; i < AlignedNumElements; i++)
+                    {
+                        if (_alignedLen[i] != 0)
+                        {
+                            throw Corrupt("invalid LZX aligned offset tree");
+                        }
+                    }
+
+                    _alignedTreeEmpty = true;
                 }
 
                 ReadVerbatimHeader();
@@ -385,6 +395,11 @@ internal sealed class LzxDecoder
                             matchOffset += (uint)(ReadBits(extra - 3) << 3);
                         }
 
+                        if (_alignedTreeEmpty)
+                        {
+                            throw Corrupt("LZX aligned symbol required but the aligned tree is empty");
+                        }
+
                         matchOffset += (uint)ReadHuffSym(_alignedTable, _alignedLen, AlignedNumElements, AlignedTableBits);
                     }
                     else if (extra > 0)
@@ -487,6 +502,7 @@ internal sealed class LzxDecoder
             {
                 var run = ReadBits(1) + 4;
                 var value = ReadHuffSym(_preTreeTable, _preTreeLen, PreTreeNumElements, PreTreeTableBits);
+                if (value >= 17) throw Corrupt("invalid LZX code length symbol");
                 if (x + run > last) throw Corrupt("LZX code length run overruns table");
                 var delta = lens[x] - value;
                 if (delta < 0) delta += 17;
@@ -516,7 +532,13 @@ internal sealed class LzxDecoder
                     throw Corrupt("invalid LZX huffman code");
                 }
 
-                sym = table[((sym << 1) | (((_bitBuffer & (uint)index) != 0) ? 1 : 0))];
+                var next = (sym << 1) | (((_bitBuffer & (uint)index) != 0) ? 1 : 0);
+                if ((uint)next >= (uint)table.Length)
+                {
+                    throw Corrupt("invalid LZX huffman code");
+                }
+
+                sym = table[next];
             } while (sym >= maxSymbols);
         }
 
@@ -674,7 +696,7 @@ internal sealed class LzxDecoder
 
     /// <summary>
     /// 由码长表构建 MSB 顺序的快速 Huffman 解码表（移植自 libmspack 的 make_decode_table）。
-    /// 返回 false 表示码长表非法；全零码长表视为“空树”返回 true。
+    /// 返回 false 表示码长表非法或为空树（调用方若允许空树需自行检验码长全零）。
     /// </summary>
     private static bool MakeDecodeTable(int nsyms, int nbits, byte[] length, ushort[] table)
     {
@@ -744,14 +766,7 @@ internal sealed class LzxDecoder
             bitMask >>= 1;
         }
 
-        if (pos == tableMask) return true;
-
-        for (var sym = 0; sym < nsyms; sym++)
-        {
-            if (length[sym] != 0) return false;
-        }
-
-        return true;
+        return pos == tableMask;
     }
 
     private static ArchiveCorruptedException Corrupt(string message)
