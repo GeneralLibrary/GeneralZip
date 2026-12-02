@@ -222,14 +222,18 @@ public static class NativeBridgeProbe
 /// </summary>
 internal sealed class MultiMemberGZipStream : Stream
 {
-    private readonly Stream _source; // 原始源流（leaveOpen，所有权归调用方）
+    private readonly Stream _input;
     private System.IO.Compression.GZipStream? _member;
 
     public MultiMemberGZipStream(Stream source)
     {
-        _source = source ?? throw new ArgumentNullException(nameof(source));
+#if NET8_0_OR_GREATER
+        _input = source ?? throw new ArgumentNullException(nameof(source));
+#else
+        _input = new SingleByteReadStream(source ?? throw new ArgumentNullException(nameof(source)));
+#endif
         _member = new System.IO.Compression.GZipStream(
-            source, System.IO.Compression.CompressionMode.Decompress, leaveOpen: true);
+            _input, System.IO.Compression.CompressionMode.Decompress, leaveOpen: true);
     }
 
     public override bool CanRead => true;
@@ -244,20 +248,26 @@ internal sealed class MultiMemberGZipStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count)
     {
+        if (count == 0)
+        {
+            _ = _member?.Read(buffer, offset, count);
+            return 0;
+        }
+
         while (_member != null)
         {
             var n = _member.Read(buffer, offset, count);
             if (n > 0) return n;
 
             // 当前 member 结束（CRC/长度已由 GZipStream 校验）：探测下一个 member 头
-            var b0 = _source.ReadByte();
-            var b1 = b0 >= 0 ? _source.ReadByte() : -1;
+            var b0 = _input.ReadByte();
+            var b1 = b0 >= 0 ? _input.ReadByte() : -1;
             if (b0 == 0x1F && b1 == 0x8B)
             {
                 // 已消费的两个头字节需回放给新 member 的 GZipStream
                 _member.Dispose();
                 _member = new System.IO.Compression.GZipStream(
-                    new TwoBytePrefixStream(_source, (byte)b0, (byte)b1),
+                    new TwoBytePrefixStream(_input, (byte)b0, (byte)b1),
                     System.IO.Compression.CompressionMode.Decompress, leaveOpen: false);
                 continue;
             }
@@ -279,6 +289,28 @@ internal sealed class MultiMemberGZipStream : Stream
         }
 
         base.Dispose(disposing);
+    }
+
+    private sealed class SingleByteReadStream : Stream
+    {
+        private readonly Stream _inner;
+
+        public SingleByteReadStream(Stream inner) => _inner = inner;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => count == 0 ? 0 : _inner.Read(buffer, offset, 1);
+
+        protected override void Dispose(bool disposing) => base.Dispose(disposing);
     }
 
     /// <summary>先回放两个前缀字节再透传源流的只读包装（Dispose 不关闭源流）。</summary>

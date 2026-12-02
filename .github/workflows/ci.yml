@@ -303,6 +303,8 @@ jobs:
           ls -la "$dest"
 
       - name: "Test (rar-enabled core: RAR fixtures incl. password paths)"
+        env:
+          GENERALZIP_REQUIRE_RAR: "1"
         run: dotnet test tests/GeneralZip.Native.Tests/GeneralZip.Native.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~RarFixtureTests"
 
   # ------------------------------------------------------------------
@@ -350,4 +352,3 @@ jobs:
           name: fuzz-findings
           path: fuzz-findings/
           if-no-files-found: ignore
-

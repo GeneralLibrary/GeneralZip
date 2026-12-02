@@ -199,6 +199,71 @@ public class TarPaxHardlinkTests : IDisposable
         Assert.Equal(longTarget, unix.SymlinkTarget);
     }
 
+    [Fact]
+    public void Tar_GnuLongNameAndLongLinkName_AreBothApplied()
+    {
+        var longName = "links/" + new string('n', 110) + ".txt";
+        var longTarget = "targets/" + new string('t', 110) + ".txt";
+
+        using var ms = new MemoryStream();
+        var target = Padded(Encoding.UTF8.GetBytes(longTarget + "\0"));
+        ms.Write(TarHeader("long-link", target.Length, (byte)'K'));
+        ms.Write(target);
+        var name = Padded(Encoding.UTF8.GetBytes(longName + "\0"));
+        ms.Write(TarHeader("long-name", name.Length, (byte)'L'));
+        ms.Write(name);
+        ms.Write(TarHeader("placeholder", 0, (byte)'2', linkName: "truncated"));
+        ms.Write(EndBlocks());
+
+        var tar = Path.Combine(_dir, "gnu-k-l.tar");
+        File.WriteAllBytes(tar, ms.ToArray());
+
+        using var reader = GeneralZipReader.Open(tar);
+        var entry = Assert.Single(reader.Entries.Where(e => !e.IsDirectory));
+        Assert.Equal(longName, entry.FullName);
+        Assert.Equal(longTarget, Assert.IsAssignableFrom<IUnixEntry>(entry).SymlinkTarget);
+    }
+
+    [Fact]
+    public void Tar_PaxSizeAndPath_PersistAcrossMetadataHeaders()
+    {
+        var content = Encoding.UTF8.GetBytes("12345");
+        var paxSize = Padded(PaxRecord("size", "5"));
+        var longPath = "renamed/" + new string('p', 110) + ".txt";
+        var paxPath = Padded(PaxRecord("path", longPath));
+
+        using var ms = new MemoryStream();
+        ms.Write(TarHeader("PaxHeaders/size", paxSize.Length, (byte)'x'));
+        ms.Write(paxSize);
+        ms.Write(TarHeader("PaxHeaders/path", paxPath.Length, (byte)'x'));
+        ms.Write(paxPath);
+        ms.Write(TarHeader("placeholder", 999, 0));
+        ms.Write(Padded(content));
+        ms.Write(EndBlocks());
+
+        var tar = Path.Combine(_dir, "pax-metadata-chain.tar");
+        File.WriteAllBytes(tar, ms.ToArray());
+
+        using var reader = GeneralZipReader.Open(tar);
+        var entry = Assert.Single(reader.Entries.Where(e => !e.IsDirectory));
+        Assert.Equal(longPath, entry.FullName);
+        Assert.Equal(content.Length, entry.Size);
+        using var stream = reader.OpenEntryStream(entry);
+        using var extracted = new MemoryStream();
+        stream.CopyTo(extracted);
+        Assert.Equal(content, extracted.ToArray());
+    }
+
+    [Fact]
+    public void Tar_TruncatedInitialHeader_IsRejected()
+    {
+        var partial = TarHeader("truncated.txt", 0, 0);
+        var tar = Path.Combine(_dir, "truncated-header.tar");
+        File.WriteAllBytes(tar, partial[..500]);
+
+        Assert.Throws<ArchiveCorruptedException>(() => GeneralZipReader.Open(tar));
+    }
+
     // ---------- 硬链接 ----------
 
     [Fact]
@@ -244,9 +309,12 @@ public class TarPaxHardlinkTests : IDisposable
 
         var tar = Path.Combine(_dir, "hardlink-missing.tar");
         File.WriteAllBytes(tar, ms.ToArray());
+        var destination = Path.Combine(_dir, "out2");
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(destination, "real.txt"), "unrelated pre-existing content");
 
         using var reader = GeneralZipReader.Open(tar);
-        var result = reader.ExtractToDirectory(Path.Combine(_dir, "out2"), new ExtractionOptions
+        var result = reader.ExtractToDirectory(destination, new ExtractionOptions
         {
             ErrorPolicy = ErrorPolicy.SkipAll,
             Filter = e => e.FullName != "real.txt", // 目标被过滤
@@ -255,6 +323,114 @@ public class TarPaxHardlinkTests : IDisposable
         Assert.Equal(0, result.ProcessedCount);
         Assert.NotNull(result.Failures);
         Assert.True(result.Failures!.Count > 0, "missing hardlink target should surface as failure");
+        Assert.False(File.Exists(Path.Combine(destination, "link.txt")));
+    }
+
+    [Fact]
+    public void Tar_Hardlink_ParallelOnlySelectedLink_ReportsMissingTarget()
+    {
+        using var ms = new MemoryStream();
+        ms.Write(TarHeader("real.txt", 3, 0));
+        ms.Write(Padded(Encoding.UTF8.GetBytes("abc")));
+        ms.Write(TarHeader("link.txt", 0, (byte)'1', linkName: "real.txt"));
+        ms.Write(EndBlocks());
+
+        var tar = Path.Combine(_dir, "hardlink-only-parallel.tar");
+        File.WriteAllBytes(tar, ms.ToArray());
+
+        using var reader = GeneralZipReader.Open(tar);
+        var result = reader.ExtractToDirectory(Path.Combine(_dir, "out-only-link"), new ExtractionOptions
+        {
+            MaxDegreeOfParallelism = 2,
+            ErrorPolicy = ErrorPolicy.SkipAll,
+            Filter = e => e.FullName == "link.txt",
+        });
+
+        Assert.Equal(0, result.ProcessedCount);
+        Assert.NotEmpty(result.Failures);
+        Assert.False(File.Exists(Path.Combine(_dir, "out-only-link", "link.txt")));
+    }
+
+    [Fact]
+    public void Tar_Hardlink_ParallelUsesOriginalExtractionRoot()
+    {
+        var content = Encoding.UTF8.GetBytes("parallel target content");
+        using var ms = new MemoryStream();
+        ms.Write(TarHeader("dir/real.txt", content.Length, 0));
+        ms.Write(Padded(content));
+        ms.Write(TarHeader("dir/link.txt", 0, (byte)'1', linkName: "dir/real.txt"));
+        ms.Write(EndBlocks());
+
+        var tar = Path.Combine(_dir, "hardlink-parallel.tar");
+        File.WriteAllBytes(tar, ms.ToArray());
+        var destination = Path.Combine(_dir, "out-parallel");
+
+        using var reader = GeneralZipReader.Open(tar);
+        var result = reader.ExtractToDirectory(destination, new ExtractionOptions { MaxDegreeOfParallelism = 2 });
+
+        Assert.Equal(0, result.FailedCount);
+        Assert.Equal(content, File.ReadAllBytes(Path.Combine(destination, "dir", "link.txt")));
+    }
+
+    [Fact]
+    public void Tar_Hardlink_UsesRenamedExtractedTargetPath()
+    {
+        var content = Encoding.UTF8.GetBytes("archive target content");
+        using var ms = new MemoryStream();
+        ms.Write(TarHeader("real.txt", content.Length, 0));
+        ms.Write(Padded(content));
+        ms.Write(TarHeader("link.txt", 0, (byte)'1', linkName: "real.txt"));
+        ms.Write(EndBlocks());
+
+        var tar = Path.Combine(_dir, "hardlink-renamed-target.tar");
+        File.WriteAllBytes(tar, ms.ToArray());
+        var destination = Path.Combine(_dir, "out-renamed");
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(destination, "real.txt"), "pre-existing");
+
+        var result = GeneralZip.Extract(tar, destination, extraction: new ExtractionOptions
+        {
+            OverwritePolicy = OverwritePolicy.Rename,
+        });
+
+        Assert.Equal(0, result.FailedCount);
+        Assert.Equal("pre-existing", File.ReadAllText(Path.Combine(destination, "real.txt")));
+        Assert.Equal(content, File.ReadAllBytes(Path.Combine(destination, "real (2).txt")));
+        Assert.Equal(content, File.ReadAllBytes(Path.Combine(destination, "link.txt")));
+    }
+
+    [Fact]
+    public void Tar_Hardlink_RejectsSourceReplacedWithSymlink()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var content = Encoding.UTF8.GetBytes("archive target content");
+        using var ms = new MemoryStream();
+        ms.Write(TarHeader("real.txt", content.Length, 0));
+        ms.Write(Padded(content));
+        ms.Write(TarHeader("link.txt", 0, (byte)'1', linkName: "real.txt"));
+        ms.Write(EndBlocks());
+
+        var tar = Path.Combine(_dir, "hardlink-symlink-source.tar");
+        File.WriteAllBytes(tar, ms.ToArray());
+        var destination = Path.Combine(_dir, "out-symlink-source");
+        Directory.CreateDirectory(destination);
+        var outside = Path.Combine(_dir, "outside.txt");
+        File.WriteAllText(outside, "outside content");
+
+        using var reader = GeneralZipReader.Open(tar);
+        reader.EntryCompleted += (_, args) =>
+        {
+            if (args.Entry.FullName != "real.txt") return;
+            var source = Path.Combine(destination, "real.txt");
+            File.Delete(source);
+            File.CreateSymbolicLink(source, outside);
+        };
+        var result = reader.ExtractToDirectory(destination, new ExtractionOptions { ErrorPolicy = ErrorPolicy.SkipAll });
+
+        Assert.NotEmpty(result.Failures);
+        Assert.False(File.Exists(Path.Combine(destination, "link.txt")));
+        Assert.Equal("outside content", File.ReadAllText(outside));
     }
 
     // ---------- 稀疏明确拒绝 ----------
@@ -322,6 +498,51 @@ public class TarPaxHardlinkTests : IDisposable
         Array.Copy(part1, 0, expected, 0, part1.Length);
         Array.Copy(part2, 0, expected, part1.Length, part2.Length);
         Assert.Equal(expected, outBytes.ToArray());
+    }
+
+    [Fact]
+    public void Gzip_ZeroLengthRead_DoesNotInterruptMemberTransition()
+    {
+        var first = Encoding.UTF8.GetBytes("first member");
+        var second = Encoding.UTF8.GetBytes("second member");
+        var compressed = JoinGzipMembers(first, second);
+
+        using var input = new MemoryStream(compressed);
+        using var reader = GeneralZipReader.Open(input, "GZIP");
+        using var stream = reader.OpenEntryStream(reader.Entries[0]);
+        Assert.Equal(0, stream.Read(Array.Empty<byte>(), 0, 0));
+
+        using var output = new MemoryStream();
+        stream.CopyTo(output);
+        Assert.Equal(first.Concat(second).ToArray(), output.ToArray());
+    }
+
+    [Fact]
+    public void Gzip_MultiMember_NonSeekableInputPreservesReadAheadBytes()
+    {
+        var first = Encoding.UTF8.GetBytes("first member payload");
+        var second = Encoding.UTF8.GetBytes("second member payload");
+        var compressed = JoinGzipMembers(first, second);
+
+        using var input = new NonSeekableReadStream(compressed);
+        using var reader = GeneralZipReader.Open(input, "GZIP");
+        using var stream = reader.OpenEntryStream(reader.Entries[0]);
+        using var output = new MemoryStream();
+        stream.CopyTo(output);
+
+        Assert.Equal(first.Concat(second).ToArray(), output.ToArray());
+    }
+
+    private static byte[] JoinGzipMembers(params byte[][] members)
+    {
+        using var output = new MemoryStream();
+        foreach (var member in members)
+        {
+            using var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true);
+            gzip.Write(member, 0, member.Length);
+        }
+
+        return output.ToArray();
     }
 
     [Fact]
@@ -409,5 +630,23 @@ public class TarPaxHardlinkTests : IDisposable
 
         var written = File.ReadAllBytes(Path.Combine(dest, "multi2"));
         Assert.Equal(part1.Length + part2.Length, written.Length);
+    }
+
+    private sealed class NonSeekableReadStream : Stream
+    {
+        private readonly MemoryStream _inner;
+
+        public NonSeekableReadStream(byte[] content) => _inner = new MemoryStream(content);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, Math.Min(count, 7));
     }
 }

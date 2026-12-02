@@ -50,7 +50,14 @@ public class RarFixtureTests
     /// <summary>核心不具备 rar 能力时静默跳过（与 NativeFixtureTests 的 skip 约定一致）。</summary>
     private static bool SkipWithoutRarCapability()
     {
-        if (RarCapabilityAvailable()) return false;
+        var available = RarCapabilityAvailable();
+        if (string.Equals(Environment.GetEnvironmentVariable("GENERALZIP_REQUIRE_RAR"), "1", StringComparison.Ordinal))
+        {
+            Assert.True(available, "RAR capability is required by this test job but the native core is unavailable or lacks RAR support");
+            return false;
+        }
+
+        if (available) return false;
         Assert.True(true, "SKIPPED: native core lacks the 'rar' capability (built without --features rar)");
         return true;
     }

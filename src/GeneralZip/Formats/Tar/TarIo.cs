@@ -83,48 +83,11 @@ internal sealed class TarStreamReader : IDisposable
             _haveCurrent = false;
         }
 
-        var pendingName = _pendingLongName;
-        _pendingLongName = null;
-        var pendingLinkName = _pendingLongLinkName;
-        _pendingLongLinkName = null;
-        var paxPath = _pendingPaxPath;
-        _pendingPaxPath = null;
-        var paxLinkPath = _pendingPaxLinkPath;
-        _pendingPaxLinkPath = null;
-        var paxSize = _pendingPaxSize;
-        _pendingPaxSize = -1;
-
         var header = ReadHeaderBlock();
         if (header == null)
         {
             _eof = true;
             return null;
-        }
-
-        if (pendingName != null)
-        {
-            header.Name = pendingName;
-        }
-
-        if (pendingLinkName != null)
-        {
-            header.LinkName = pendingLinkName;
-        }
-
-        // PAX 覆盖优先级高于头部字段（与 bsdtar 一致）；GNU 'L' 名称最低。
-        if (paxPath != null)
-        {
-            header.Name = paxPath;
-        }
-
-        if (paxLinkPath != null)
-        {
-            header.LinkName = paxLinkPath;
-        }
-
-        if (paxSize >= 0 && !header.IsDirectory)
-        {
-            header.Size = paxSize;
         }
 
         switch ((char)header.TypeFlag)
@@ -153,6 +116,43 @@ internal sealed class TarStreamReader : IDisposable
             case 'D': // GNU dumpdir 条目：增量备份布局，拒绝而非错位
                 throw new UnsupportedFormatException(
                     "GNU dumpdir TAR entries ('D') are not supported");
+        }
+
+        var pendingName = _pendingLongName;
+        _pendingLongName = null;
+        var pendingLinkName = _pendingLongLinkName;
+        _pendingLongLinkName = null;
+        var paxPath = _pendingPaxPath;
+        _pendingPaxPath = null;
+        var paxLinkPath = _pendingPaxLinkPath;
+        _pendingPaxLinkPath = null;
+        var paxSize = _pendingPaxSize;
+        _pendingPaxSize = -1;
+
+        if (pendingName != null)
+        {
+            header.Name = pendingName;
+        }
+
+        if (pendingLinkName != null)
+        {
+            header.LinkName = pendingLinkName;
+        }
+
+        // PAX 覆盖优先级高于头部字段（与 bsdtar 一致）；GNU 'L' 名称最低。
+        if (paxPath != null)
+        {
+            header.Name = paxPath;
+        }
+
+        if (paxLinkPath != null)
+        {
+            header.LinkName = paxLinkPath;
+        }
+
+        if (paxSize >= 0 && !header.IsDirectory)
+        {
+            header.Size = paxSize;
         }
 
         if (header.IsDirectory && !header.Name.EndsWith("/", StringComparison.Ordinal))
@@ -245,9 +245,15 @@ internal sealed class TarStreamReader : IDisposable
     private TarHeaderInfo? ReadHeaderBlock()
     {
         var header = new byte[512];
-        if (ReadExactly(header) == 0)
+        var initialRead = ReadExactly(header);
+        if (initialRead == 0)
         {
             return null; // 流自然结束
+        }
+
+        if (initialRead < 512)
+        {
+            throw new ArchiveCorruptedException("TAR archive truncated mid-block");
         }
 
         // 全零块 = 当前归档结束标记。GNU tar 会把结束填充补齐到 blocking factor
