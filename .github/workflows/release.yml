@@ -11,6 +11,8 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch: # 手动演练：发布流水线（native 矩阵 + smoke test）可不打 tag 预演；
+                     # 未配置 NUGET_API_KEY 时自动跳过 NuGet 发布，仅产出包与 GitHub Release 草稿产物
 
 permissions:
   contents: write   # GitHub Release creation
@@ -24,8 +26,13 @@ jobs:
   # ------------------------------------------------------------------
   # 1) Build the native core for every RID
   #
-  #    windows-gnu: use the gnu HOST toolchain (self-contained MinGW linker)
-  #    plus the gzdlltool shim for raw-dylib import libraries.
+  #    rar feature (unrar vendored C++ source) is enabled on targets with a
+  #    usable C++ toolchain: win-x64/win-x86 switched to MSVC (static CRT keeps
+  #    the DLL self-contained), linux gnu (host g++ / cross g++ for arm64),
+  #    macOS clang++. linux-musl (no musl C++ toolchain) and win-arm64
+  #    (gnullvm) ship without RAR and degrade gracefully at runtime.
+  #    windows-gnu remains the toolchain for gnullvm (dlltool shim for
+  #    raw-dylib import libraries).
   # ------------------------------------------------------------------
   native-core:
     name: native core (${{ matrix.rid }})
@@ -36,45 +43,56 @@ jobs:
         include:
           - rid: win-x64
             os: windows-latest
-            toolchain: stable-x86_64-pc-windows-gnu
-            target: x86_64-pc-windows-gnu
-            use-dlltool-shim: true
+            toolchain: stable-x86_64-pc-windows-msvc
+            target: x86_64-pc-windows-msvc
+            use-dlltool-shim: false
+            rar: true
+            static-crt: true
           - rid: linux-x64
             os: ubuntu-latest
             toolchain: stable
             target: x86_64-unknown-linux-gnu
             use-dlltool-shim: false
+            rar: true
           - rid: linux-musl-x64
             os: ubuntu-latest
             toolchain: stable
             target: x86_64-unknown-linux-musl
             use-dlltool-shim: false
+            rar: false
           - rid: linux-arm64
             os: ubuntu-latest
             toolchain: stable
             target: aarch64-unknown-linux-gnu
             use-dlltool-shim: false
-            cross: gcc-aarch64-linux-gnu
+            rar: true
+            cross: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+            cross-cxx: aarch64-linux-gnu-g++
           - rid: win-arm64
             os: windows-latest
             toolchain: stable-x86_64-pc-windows-gnu
             target: aarch64-pc-windows-gnullvm
             use-dlltool-shim: true
+            rar: false
           - rid: win-x86
             os: windows-latest
-            toolchain: stable-x86_64-pc-windows-gnu
-            target: i686-pc-windows-gnu
-            use-dlltool-shim: true
+            toolchain: stable-i686-pc-windows-msvc
+            target: i686-pc-windows-msvc
+            use-dlltool-shim: false
+            rar: true
+            static-crt: true
           - rid: osx-x64
             os: macos-latest
             toolchain: stable
             target: x86_64-apple-darwin
             use-dlltool-shim: false
+            rar: true
           - rid: osx-arm64
             os: macos-latest
             toolchain: stable
             target: aarch64-apple-darwin
             use-dlltool-shim: false
+            rar: true
 
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +103,9 @@ jobs:
 
       - name: Configure ARM64 linker
         if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+        run: |
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -117,8 +137,19 @@ jobs:
         shell: bash
         run: echo "RUSTFLAGS=-C target-feature=-crt-static" >> $GITHUB_ENV
 
+      - name: Static CRT for MSVC cdylib (self-contained DLL, no VC redist)
+        if: matrix.static-crt
+        shell: bash
+        run: echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+crt-static" >> $GITHUB_ENV
+
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }} --manifest-path native/generalzip-native/Cargo.toml
+        shell: bash
+        run: |
+          if [ "${{ matrix.rar }}" = "true" ]; then
+            cargo build --release --features rar --target ${{ matrix.target }} --manifest-path native/generalzip-native/Cargo.toml
+          else
+            cargo build --release --target ${{ matrix.target }} --manifest-path native/generalzip-native/Cargo.toml
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -181,12 +212,15 @@ jobs:
           Push-Location $smoke
           # Pin the version: without it, dotnet add package rejects prerelease builds (e.g. 0.0.1-beta)
           dotnet add package GeneralZip --version $env:PACKAGE_VERSION --source "$nugetDir"
+          New-Item -ItemType Directory -Force -Path (Join-Path $smoke "fixtures-src") | Out-Null
+          Copy-Item -Recurse -Force (Join-Path $env:GITHUB_WORKSPACE "samples/fixtures") (Join-Path $smoke "fixtures-src/")
           Set-Content -Path Program.cs -Value @'
           using GeneralZip;
           using static GeneralZip.GeneralZip;
 
           // 无任何显式引导调用：验证零初始化的隐式引导端到端可用
           Console.WriteLine($"native={GeneralZip.Native.NativeCoreLoader.IsAvailable}");
+          Console.WriteLine($"rarCapability={(GeneralZip.Native.NativeCoreLoader.Capabilities & GeneralZip.Native.NativeCoreLoader.CapabilityRar) != 0}");
 
           var dir = Path.Combine(Path.GetTempPath(), "gzp-smoke");
           if (Directory.Exists(dir)) Directory.Delete(dir, true);
@@ -198,12 +232,32 @@ jobs:
               w.AddStream("t.txt", new MemoryStream(payload), payload.Length);
               w.Finish();
           }
-          using var r = GeneralZipReader.Open(zip);
-          using var s = r.OpenEntryStream(r.Entries[0]);
-          using var ms = new MemoryStream();
-          s.CopyTo(ms);
-          var expected = System.Text.Encoding.UTF8.GetBytes("release smoke test");
-          if (!ms.ToArray().SequenceEqual(expected)) throw new System.Exception("smoke failed");
+          using (var r = GeneralZipReader.Open(zip))
+          {
+              using var s = r.OpenEntryStream(r.Entries[0]);
+              using var ms = new MemoryStream();
+              s.CopyTo(ms);
+              var expected = System.Text.Encoding.UTF8.GetBytes("release smoke test");
+              if (!ms.ToArray().SequenceEqual(expected)) throw new System.Exception("smoke failed");
+          }
+
+          // RAR 读取路径对【实际发布产物】的复检：README 功能矩阵必须与 NuGet 内捆绑
+          // 的原生核心一致。fixture 来自 unrar 官方源码测试归档（samples/fixtures/interop）。
+          var fixtures = Path.Combine(AppContext.BaseDirectory ?? ".", "fixtures-src");
+          var rarFixture = Path.Combine(fixtures, "samples", "fixtures", "interop", "unrar-crypted.rar");
+          if (!File.Exists(rarFixture)) throw new System.Exception($"fixture missing: {rarFixture}");
+          var rarCapable = (GeneralZip.Native.NativeCoreLoader.Capabilities & GeneralZip.Native.NativeCoreLoader.CapabilityRar) != 0;
+          using (var rar = GeneralZipReader.Open(rarFixture, o => o.Password = "unrar"))
+          {
+              if (!rarCapable) throw new System.Exception("RAR fixture opened but core reports no rar capability");
+              var entry = rar.Entries.First(e => !e.IsDirectory);
+              if (entry.FullName != ".gitignore") throw new System.Exception($"unexpected RAR entry: {entry.FullName}");
+              using var rs = rar.OpenEntryStream(entry);
+              using var rms = new MemoryStream();
+              rs.CopyTo(rms);
+              if (System.Text.Encoding.UTF8.GetString(rms.ToArray()) != "target\nCargo.lock\n")
+                  throw new System.Exception("RAR decrypted content mismatch");
+          }
           Console.WriteLine("SMOKE OK");
           '@ -Encoding utf8
           $output = dotnet run -c Release 2>&1
