@@ -137,8 +137,8 @@ internal sealed class RarNativeReader : IArchiveReader
         var tempFile = Path.Combine(Path.GetTempPath(), $"gzp-{Guid.NewGuid():N}.bin");
 
         var status = GzpNative.gzp_rar_extract(
-            _tempPath, password, password != null ? (uint)(password.Length - 1) : 0,
-            index, tempFile, null, IntPtr.Zero);
+            GzpNative.Utf8Z(_tempPath), password, password != null ? (uint)(password.Length - 1) : 0,
+            index, GzpNative.Utf8Z(tempFile), null, IntPtr.Zero);
 
         if (status != GzpNative.GzpOk)
         {
