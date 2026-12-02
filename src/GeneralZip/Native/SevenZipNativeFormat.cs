@@ -119,7 +119,7 @@ internal sealed class SevenZipNativeReader : IArchiveReader
         var passwordLength = password != null ? (uint)(password.Length - 1) : 0;
 
         var status = GzpNative.gzp_7z_entry_open(
-            _tempPath!, password, passwordLength, (ulong)index, out var handle);
+            GzpNative.Utf8Z(_tempPath!), password, passwordLength, (ulong)index, out var handle);
 
         if (status != GzpNative.GzpOk)
         {
@@ -321,7 +321,7 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
 
         var password = GzpNative.PasswordBytes(options.Password);
         var status = GzpNative.gzp_7z_writer_open(
-            _tempPath, password, password != null ? (uint)(password.Length - 1) : 0,
+            GzpNative.Utf8Z(_tempPath), password, password != null ? (uint)(password.Length - 1) : 0,
             options.EncryptSevenZipHeader ? 1 : 0, out _handle);
 
         if (status != GzpNative.GzpOk)
@@ -367,7 +367,7 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
         try
         {
             var status = GzpNative.gzp_7z_writer_add(
-                _handle, name, 0, mtime.unixSeconds, mtime.hasValue ? 1 : 0,
+                _handle, GzpNative.Utf8Z(name), 0, mtime.unixSeconds, mtime.hasValue ? 1 : 0,
                 EntryReadCallback, GCHandle.ToIntPtr(gcHandle));
 
             if (context.Error != null)
@@ -472,7 +472,7 @@ internal sealed class SevenZipNativeWriter : IArchiveWriter
         EnsureOpen();
 
         var status = GzpNative.gzp_7z_writer_add(
-            _handle, name, 1, mtime.unixSeconds, mtime.hasValue ? 1 : 0, null, IntPtr.Zero);
+            _handle, GzpNative.Utf8Z(name), 1, mtime.unixSeconds, mtime.hasValue ? 1 : 0, null, IntPtr.Zero);
 
         if (status != GzpNative.GzpOk)
         {

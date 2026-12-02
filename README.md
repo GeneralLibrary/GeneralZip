@@ -173,7 +173,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | Format | Read | Write | Encrypted Read | Encrypted Write |
 |---|:---:|:---:|:---:|:---:|
 | ZIP (Store/Deflate/**BZip2/Zstd/LZMA**/Zip64) | ✓ | ✓ | ZipCrypto / WinZip AES / **SM4-GM** / **SM2-GM** | ✓ |
-| 7z (LZMA2) | ✓ | ✓ | AES-256 | AES-256 |
+| 7z (read: LZMA/LZMA2/PPMd/BZip2/Deflate + BCJ2/BCJ×9/Delta filters; write: LZMA/LZMA2) | ✓ | ✓ | AES-256 | AES-256 |
 | RAR4/RAR5 | ✓ | — (proprietary) | ✓ password | — |
 | TAR / TAR.GZ / TAR.BZ2 | ✓ | ✓ | — | — |
 | GZ | ✓ (.NET built-in) | ✓ (.NET built-in) | — | — |
@@ -182,7 +182,10 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | ISO9660 (+Joliet/Rock Ridge) | ✓ | — (read-only) | — | — |
 | CAB | ✓ (NONE/MSZIP/LZX) | — (read-only) | — | — |
 
-> 7z/RAR and BZ2/XZ/ZSTD/LZ4/BROTLI are provided by the **Rust native core** (all pure-Rust crates),
+> 7z/RAR and BZ2/XZ/ZSTD/LZ4/BROTLI are provided by the **Rust native core** (all pure-Rust crates);
+> 7z reading is based on sevenz-rust2 0.27 (interop-verified against real py7zr/7-Zip archives incl.
+> BCJ2 filters, solid, multi-block and non-ASCII names; Deflate64 and zstd-in-7z are rejected
+> explicitly — 7-Zip itself never produces the latter),
 > streamed through a callback FFI with no temp files. When the core is missing, the library degrades
 > gracefully: ZIP/TAR/CPIO/GZ (pure managed) and all ZIP-family encryption are unaffected.
 > ZIP entries can use BZip2/Zstd/LZMA compression methods (interop with 7-Zip/Info-ZIP archives).
@@ -222,7 +225,9 @@ Prerequisites:
   ```powershell
   rustup-init.exe -y --default-toolchain stable-x86_64-pc-windows-gnu --profile minimal
   ```
-- RAR support (`rar` cargo feature): additionally requires MSVC; off by default
+- RAR support (`rar` cargo feature): requires a C++ toolchain (MSVC on Windows; unavailable on GNU), off by default;
+  the release pipeline enables it on win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64
+  (linux-musl and win-arm64 degrade gracefully)
 
 ### Deploying the native core manually
 
@@ -262,7 +267,7 @@ src/GeneralZip/           Library (managed core + bundled Rust native core bindi
 src/GeneralZip.Cli/       gz command line (dotnet tool: `dotnet tool install GeneralZip.Cli`)
 native/generalzip-native/ Rust cdylib: 7z/bzip2/xz/zstd/lz4/brotli codecs (C ABI, streaming)
 native/dlltool-shim-rs/   Build helper for windows-gnu raw-dylib imports
-tests/                    197 managed tests + 41 native integration tests: standard vectors, interop
+tests/                    207 managed tests + 53 native integration tests: standard vectors, interop
                           oracle, events, fixtures, robustness, format edge cases
 samples/                  Samples + sample archives (fixtures + third-party interop anchors)
 fuzz/                     Read-path fuzzing harness (SharpFuzz + deterministic mutation mode)
@@ -272,6 +277,9 @@ build/                    One-shot build script
 ## Known Limitations
 
 - RAR is **read-only** — the compression algorithm is proprietary; no compliant implementation can create RAR archives.
+  Release cores enable RAR reading on win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64
+  (linux-musl-x64 and win-arm64 lack a C++ toolchain and degrade; capability-negotiated).
+  The release pipeline smoke-tests RAR reading against the actual published artifact.
 - 7z archives cannot be appended in place; Append/Convert use read→rewrite semantics (producing a whole new archive).
 - SM4-GM / SM2-GM are custom specifications (ZIP has no official SM standards); interop is limited to this library and third parties implementing the same specs (see `docs/CRYPTO-SPEC.md`).
 - BZ2/XZ/ZSTD/LZ4/BROTLI require the native core; GZip is always available (pure managed).

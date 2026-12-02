@@ -105,5 +105,12 @@ GeneralZip 仅作为读取方 —— 这是跨实现兼容性的回归锚点，�
 | `pycdlib-sample.iso` | pycdlib | ISO9660 + Joliet，含子目录 |
 | `python-zip64.zip` | python zipfile | force_zip64 头部（sparse.bin 条目携带 Zip64 字段） |
 | `gnu-cpio-newc.cpio` | 手写 newc | 含 S_IFLNK 符号链接条目 |
+| `unrar-version.rar` | unrar 源码测试归档 | RAR 明文（`VERSION` → `unrar-0.4.0`） |
+| `unrar-solid.rar` | 同上 | RAR solid 归档 |
+| `unrar-unicode.rar` | 同上 | RAR5 unicode 文件名 |
+| `unrar-crypted.rar` | 同上 | RAR 内容加密，口令 `unrar` |
+| `unrar-hpw-password.rar` | 同上 | RAR 头部+内容加密，口令 `password` |
 
-由 `tests/GeneralZip.Tests/InteropFixtureTests.cs` 逐一校验。
+由 `tests/GeneralZip.Tests/InteropFixtureTests.cs` 逐一校验；RAR 五件由
+`tests/GeneralZip.Native.Tests/RarFixtureTests.cs` 在核心具备 rar 能力位时校验，
+并由 Release 流水线的 smoke test 对**实际发布产物**复检（防功能矩阵与产物脱节）。

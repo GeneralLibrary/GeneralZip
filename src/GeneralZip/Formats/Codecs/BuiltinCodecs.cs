@@ -211,6 +211,155 @@ public static class NativeBridgeProbe
     public static bool IsAvailableSafe() => NativeBridge.IsAvailable?.Invoke() ?? false;
 }
 
+/// <summary>
+/// 多 member gzip 解压流。GZipStream 在第一个 member 结束即停止读取，而
+/// <c>cat a.gz b.gz</c> 拼接的多 member .gz 是 gzip 规范定义的合法形态；
+/// 本流在每个 member 结束后检查源流是否仍有 gzip 头并继续解码。
+/// member 间 CRC/长度校验仍由 GZipStream 逐 member 执行；member 间出现
+/// 非 gzip 数据时与 gzip(1) 行为一致——忽略尾随内容并按流结束处理。
+/// 恒为不可寻址流：.NET 解压模式的 GZipStream 本身不支持寻址（CanSeek=false，
+/// 与底层流是否可寻址无关），本流与该平台行为保持一致；条目大小按 -1 报告。
+/// </summary>
+internal sealed class MultiMemberGZipStream : Stream
+{
+    private readonly Stream _input;
+    private System.IO.Compression.GZipStream? _member;
+
+    public MultiMemberGZipStream(Stream source)
+    {
+#if NET8_0_OR_GREATER
+        _input = source ?? throw new ArgumentNullException(nameof(source));
+#else
+        _input = new SingleByteReadStream(source ?? throw new ArgumentNullException(nameof(source)));
+#endif
+        _member = new System.IO.Compression.GZipStream(
+            _input, System.IO.Compression.CompressionMode.Decompress, leaveOpen: true);
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override void Flush() { }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        if (count == 0)
+        {
+            _ = _member?.Read(buffer, offset, count);
+            return 0;
+        }
+
+        while (_member != null)
+        {
+            var n = _member.Read(buffer, offset, count);
+            if (n > 0) return n;
+
+            // 当前 member 结束（CRC/长度已由 GZipStream 校验）：探测下一个 member 头
+            var b0 = _input.ReadByte();
+            var b1 = b0 >= 0 ? _input.ReadByte() : -1;
+            if (b0 == 0x1F && b1 == 0x8B)
+            {
+                // 已消费的两个头字节需回放给新 member 的 GZipStream
+                _member.Dispose();
+                _member = new System.IO.Compression.GZipStream(
+                    new TwoBytePrefixStream(_input, (byte)b0, (byte)b1),
+                    System.IO.Compression.CompressionMode.Decompress, leaveOpen: false);
+                continue;
+            }
+
+            // 流真正结束：保留 member（其 Read 持续返回 0），不销毁——
+            // 以免 CanSeek/Position 随 EOF 失效而改变既有寻址语义
+            return 0;
+        }
+
+        return 0;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _member?.Dispose();
+            _member = null;
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private sealed class SingleByteReadStream : Stream
+    {
+        private readonly Stream _inner;
+
+        public SingleByteReadStream(Stream inner) => _inner = inner;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => count == 0 ? 0 : _inner.Read(buffer, offset, 1);
+
+        protected override void Dispose(bool disposing) => base.Dispose(disposing);
+    }
+
+    /// <summary>先回放两个前缀字节再透传源流的只读包装（Dispose 不关闭源流）。</summary>
+    private sealed class TwoBytePrefixStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly byte[] _prefix;
+        private int _prefixPos;
+
+        public TwoBytePrefixStream(Stream inner, byte first, byte second)
+        {
+            _inner = inner;
+            _prefix = new[] { first, second };
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (count <= 0) return 0;
+
+            var total = 0;
+            while (_prefixPos < _prefix.Length && total < count)
+            {
+                buffer[offset + total++] = _prefix[_prefixPos++];
+            }
+
+            if (total >= count) return total;
+
+            var n = _inner.Read(buffer, offset + total, count - total);
+            return total + (n > 0 ? n : 0);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // 源流所有权归 MultiMemberGZipStream 的调用方，此处不关闭
+            base.Dispose(disposing);
+        }
+    }
+}
+
 /// <summary>gzip 单文件格式（.gz）。读/写使用 .NET 内置 GZipStream（微软官方，零第三方依赖）。</summary>
 public sealed class GZipFormat : SingleFileCodecFormat
 {
@@ -219,8 +368,7 @@ public sealed class GZipFormat : SingleFileCodecFormat
     {
     }
 
-    protected override Stream OpenDecompress(Stream source) =>
-        new System.IO.Compression.GZipStream(source, System.IO.Compression.CompressionMode.Decompress, leaveOpen: true);
+    protected override Stream OpenDecompress(Stream source) => new MultiMemberGZipStream(source);
 
     protected override Stream OpenCompress(Stream destination) =>
         new System.IO.Compression.GZipStream(destination, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true);

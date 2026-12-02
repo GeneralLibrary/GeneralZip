@@ -274,19 +274,34 @@ public sealed class GeneralZipReader : IDisposable
         string destinationFilePath,
         ExtractionOptions? options = null,
         CancellationToken cancellationToken = default)
-        => ExtractEntryCore(entry, destinationFilePath, options, cancellationToken, testOnly: false);
+        => ExtractEntryCore(entry, destinationFilePath, options, cancellationToken, testOnly: false, null, null, out _);
+
+    private ArchiveResult ExtractEntryInDirectory(
+        IArchiveEntry entry,
+        string destinationFilePath,
+        string rootDirectory,
+        ExtractionOptions options,
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string>? extractedPaths,
+        out string? extractedPath)
+        => ExtractEntryCore(entry, destinationFilePath, options, cancellationToken, testOnly: false,
+            rootDirectory, extractedPaths, out extractedPath);
 
     /// <summary>完整性测试单个条目（不落盘）。并行 TestAll 的工作实例入口。</summary>
     internal ArchiveResult TestEntry(IArchiveEntry entry, ExtractionOptions? options, CancellationToken cancellationToken)
-        => ExtractEntryCore(entry, string.Empty, options, cancellationToken, testOnly: true);
+        => ExtractEntryCore(entry, string.Empty, options, cancellationToken, testOnly: true, null, null, out _);
 
     private ArchiveResult ExtractEntryCore(
         IArchiveEntry entry,
         string destinationFilePath,
         ExtractionOptions? options,
         CancellationToken cancellationToken,
-        bool testOnly)
+        bool testOnly,
+        string? destinationRoot,
+        IReadOnlyDictionary<string, string>? extractedPaths,
+        out string? extractedPath)
     {
+        extractedPath = null;
         if (entry == null) throw new ArgumentNullException(nameof(entry));
         if (!testOnly && destinationFilePath == null) throw new ArgumentNullException(nameof(destinationFilePath));
         EnsureAttached();
@@ -303,8 +318,11 @@ public sealed class GeneralZipReader : IDisposable
         var failures = new List<FailedEntry>();
         var rootDirectory = testOnly
             ? string.Empty
-            : Path.GetDirectoryName(Path.GetFullPath(destinationFilePath)) ?? Path.GetFullPath(".");
-        var outcome = ExtractOne(entry, destinationFilePath, rootDirectory, options, cancellationToken, relay, progress, result, failures, testOnly, ref dummy);
+            : destinationRoot != null
+                ? Path.GetFullPath(destinationRoot)
+                : Path.GetDirectoryName(Path.GetFullPath(destinationFilePath)) ?? Path.GetFullPath(".");
+        var outcome = ExtractOne(entry, destinationFilePath, rootDirectory, options, cancellationToken, relay, progress,
+            result, failures, testOnly, extractedPaths, ref dummy, out extractedPath);
         progress.Finalize(entry.Size >= 0 ? entry.Size : relay.BytesProcessed);
         if (outcome == Outcome.Abort) result.Aborted = true;
         result.Failures = failures;
@@ -348,6 +366,7 @@ public sealed class GeneralZipReader : IDisposable
 
         var progress = new ProgressAggregator(ArchivePhase.Decompressing, _options.Progress, () => OverallProgress);
         progress.SetTotals(_inner.Entries.Count, allKnown ? totalBytes : null);
+        var extractedPaths = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var entry in _inner.Entries)
         {
@@ -399,7 +418,13 @@ public sealed class GeneralZipReader : IDisposable
 
             var relay = new EntryProgressRelay(this, entry, progress);
             var retryCount = 0;
-            var outcome = ExtractOne(entry, targetPath, destinationDirectory ?? string.Empty, options, cancellationToken, relay, progress, result, failures, testOnly, ref retryCount);
+            var outcome = ExtractOne(entry, targetPath, destinationDirectory ?? string.Empty, options, cancellationToken,
+                relay, progress, result, failures, testOnly, extractedPaths, ref retryCount, out var extractedPath);
+            if (extractedPath != null)
+            {
+                extractedPaths[entry.FullName] = extractedPath;
+            }
+
             if (outcome == Outcome.Abort)
             {
                 result.Aborted = true;
@@ -433,8 +458,10 @@ public sealed class GeneralZipReader : IDisposable
                 "Stream-based readers share one underlying stream and cannot be reopened per worker.");
         }
 
-        // 目录条目顺序创建（避免并发建目录竞态）；文件条目按索引分片并行
+        // 目录条目顺序创建（避免并发建目录竞态）；文件条目按索引分片并行；
+        // 硬链接条目依赖"目标先解出"的归档顺序，并行分片会打乱先后 → 单独按序补齐
         var fileEntries = new List<(IArchiveEntry Entry, int Index)>();
+        var hardlinkEntries = new List<(IArchiveEntry Entry, int Index)>();
         for (var entryIndex = 0; entryIndex < _inner.Entries.Count; entryIndex++)
         {
             var entry = _inner.Entries[entryIndex];
@@ -462,19 +489,26 @@ public sealed class GeneralZipReader : IDisposable
                 continue;
             }
 
+            if (!testOnly && (entry as IArchiveHardlinkEntry)?.HardLinkTarget != null)
+            {
+                hardlinkEntries.Add((entry, entryIndex));
+                continue;
+            }
+
             fileEntries.Add((entry, entryIndex));
         }
 
-        if (fileEntries.Count == 0)
+        if (fileEntries.Count == 0 && hardlinkEntries.Count == 0)
         {
             result.Failures = failures;
             return result;
         }
 
-        var dop = Math.Min(options.MaxDegreeOfParallelism, fileEntries.Count);
+        var dop = Math.Max(1, Math.Min(options.MaxDegreeOfParallelism, fileEntries.Count));
         var chunkSize = (fileEntries.Count + dop - 1) / dop;
         var workerFailures = new List<FailedEntry>[dop];
         var exceptions = new List<Exception>();
+        var extractedPaths = new string?[_inner.Entries.Count];
 
         Parallel.For(0, dop, new ParallelOptions
         {
@@ -518,7 +552,13 @@ public sealed class GeneralZipReader : IDisposable
                         continue;
                     }
 
-                    var workerResult = worker.ExtractEntry(entry, targetPath, options, cancellationToken);
+                    var workerResult = worker.ExtractEntryInDirectory(
+                        entry, targetPath, destinationDirectory!, options, cancellationToken, null, out var extractedPath);
+                    if (workerResult.FailedCount == 0 && workerResult.ProcessedCount > 0)
+                    {
+                        extractedPaths[item.Index] = extractedPath;
+                    }
+
                     processed += workerResult.ProcessedCount;
                     skipped += workerResult.SkippedCount;
                     if (workerResult.Failures != null) localFailures.AddRange(workerResult.Failures);
@@ -556,6 +596,60 @@ public sealed class GeneralZipReader : IDisposable
         if (exceptions.Count > 0)
         {
             throw exceptions[0];
+        }
+
+        // 硬链接按归档顺序补齐，仅此前成功提取的条目可作为目标
+        if (hardlinkEntries.Count > 0)
+        {
+            var extractedPathMap = new Dictionary<string, string>(StringComparer.Ordinal);
+            var previousEntryIndex = 0;
+            using var linkWorker = OpenWorkerReader();
+            foreach (var item in hardlinkEntries)
+            {
+                while (previousEntryIndex < item.Index)
+                {
+                    if (extractedPaths[previousEntryIndex] is { } previousPath)
+                    {
+                        extractedPathMap[_inner.Entries[previousEntryIndex].FullName] = previousPath;
+                    }
+
+                    previousEntryIndex++;
+                }
+
+                var entry = linkWorker.Entries[item.Index];
+                var targetPath = EntryPathResolver.Resolve(destinationDirectory!, entry, flatten: options.Flatten);
+                if (targetPath == null)
+                {
+                    var ex = new ArchiveException("Unsafe entry path (absolute path or path traversal); extraction denied", entry.FullName);
+                    RaiseEntryFailed(entry, ex);
+                    failures.Add(new FailedEntry(entry.FullName, ex));
+                    continue;
+                }
+
+                var linkResult = linkWorker.ExtractEntryInDirectory(
+                    entry, targetPath, destinationDirectory!, options, cancellationToken, extractedPathMap, out var extractedPath);
+                if (linkResult.FailedCount == 0 && linkResult.ProcessedCount > 0 && extractedPath != null)
+                {
+                    extractedPathMap[entry.FullName] = extractedPath;
+                }
+
+                lock (result)
+                {
+                    result.ProcessedCount += linkResult.ProcessedCount;
+                    result.SkippedCount += linkResult.SkippedCount;
+                }
+
+                if (linkResult.Failures != null)
+                {
+                    failures.AddRange(linkResult.Failures);
+                }
+
+                if (linkResult.Aborted)
+                {
+                    result.Aborted = true;
+                    break;
+                }
+            }
         }
 
         result.Failures = failures;
@@ -614,8 +708,11 @@ public sealed class GeneralZipReader : IDisposable
         ArchiveResult result,
         List<FailedEntry> failures,
         bool testOnly,
-        ref int retryCount)
+        IReadOnlyDictionary<string, string>? extractedPaths,
+        ref int retryCount,
+        out string? extractedPath)
     {
+        extractedPath = null;
         while (true)
         {
             try
@@ -666,7 +763,12 @@ public sealed class GeneralZipReader : IDisposable
                     }
                     else if (TryCreateSymlink(source, entry, finalPath!, rootDirectory, options))
                     {
-                        // 符号链接条目：按策略创建链接（或降级为普通文件写入目标文本）
+                        // 符号链接条目：按策略创建链接（或降级为普通文件写入目标路径文本）
+                    }
+                    else if (TryCopyHardlink(entry, finalPath!, rootDirectory, extractedPaths))
+                    {
+                        // 硬链接条目（TAR typeflag '1' 无数据段）：内容自已解出的目标文件复制，
+                        // 不创建文件系统硬链接（规避跨卷/权限限制）
                     }
                     else
                     {
@@ -690,6 +792,7 @@ public sealed class GeneralZipReader : IDisposable
                 RaiseEntryCompleted(entry);
                 progress.CompleteEntry(entry.Size >= 0 ? entry.Size : relay.BytesProcessed);
                 result.ProcessedCount++;
+                extractedPath = finalPath;
                 return Outcome.Done;
             }
             catch (OperationCanceledException)
@@ -967,6 +1070,44 @@ public sealed class GeneralZipReader : IDisposable
     {
         var mode = (entry as IUnixEntry)?.UnixMode;
         return mode.HasValue && (mode.Value & 0xF000u) == 0xA000u;
+    }
+
+    /// <summary>
+    /// 硬链接条目提取：目标须为同包先前已解出的条目（tar 硬链接语义），内容自目标文件
+    /// 复制到本条目路径（不创建文件系统硬链接）。目标缺失/未解出时报错，走常规错误策略。
+    /// 非硬链接条目返回 false（调用方按普通文件写入）。
+    /// </summary>
+    private bool TryCopyHardlink(
+        IArchiveEntry entry,
+        string targetPath,
+        string rootDirectory,
+        IReadOnlyDictionary<string, string>? extractedPaths)
+    {
+        var linkTarget = (entry as IArchiveHardlinkEntry)?.HardLinkTarget;
+        if (string.IsNullOrEmpty(linkTarget))
+        {
+            return false;
+        }
+
+        if (extractedPaths == null || !extractedPaths.TryGetValue(linkTarget!, out var sourcePath))
+        {
+            throw new ArchiveException(
+                $"Hard link target '{linkTarget}' has not been successfully extracted", entry.FullName);
+        }
+
+        if (EntryPathResolver.ContainsReparsePoint(rootDirectory, sourcePath))
+        {
+            throw new ArchiveException("Hard link target traverses a symbolic link or reparse point; extraction denied", entry.FullName);
+        }
+
+        if (!File.Exists(sourcePath))
+        {
+            throw new ArchiveException(
+                $"Hard link target '{linkTarget}' is no longer available", entry.FullName);
+        }
+
+        File.Copy(sourcePath, targetPath, overwrite: true);
+        return true;
     }
 
     private void EnsureAttached()

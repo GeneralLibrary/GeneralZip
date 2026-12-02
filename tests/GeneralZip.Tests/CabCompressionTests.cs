@@ -412,6 +412,36 @@ public class CabCompressionTests
         }
     }
 
+    [Theory]
+    [InlineData(1)] // VERBATIM
+    [InlineData(2)] // ALIGNED
+    public void CorruptLzx_AllZeroPreTree_ThrowsArchiveCorruptedInsteadOfIndexOutOfRange(int blockType)
+    {
+        // 回归（nightly fuzz 发现）：LZX 块的 pretree 全零码长曾导致 MakeDecodeTable 返回 true
+        // 且解码表全填 0xFFFF，随后 ReadHuffSym 直接用 0xFFFF<<1 索引数组抛出 IndexOutOfRangeException。
+        // 构造合法的 CAB + LZX(window=15)：intelFlag=0, blockType=1/2, blockLength=1, 后接全零码长。
+        var lzx = new byte[48];
+        var word0 = (ushort)(blockType << 12); // bit15=0 (intelFlag), bits14..12=blockType, bits11..0=hi[15:4]=0
+        var word1 = (ushort)0x0010;            // bits15..12=hi[3:0]=0, bits11..4=lo=1 (blockLength=1), bits3..0=0
+        lzx[0] = (byte)(word0 & 0xFF);
+        lzx[1] = (byte)(word0 >> 8);
+        lzx[2] = (byte)(word1 & 0xFF);
+        lzx[3] = (byte)(word1 >> 8);
+
+        var cab = BuildMinimalCab(0x0F03, "zero-pretree.bin", lzx, 1); // method=3(LZX), window=15
+        var path = TempPath($"corrupt-lzx-zero-pretree-{blockType}");
+        File.WriteAllBytes(path, cab);
+        try
+        {
+            using var reader = GeneralZipReader.Open(path);
+            Assert.Throws<ArchiveCorruptedException>(() => ReadEntry(reader, reader.Entries[0]));
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
     [Fact]
     public void TruncatedCabinet_FailsWithArchiveCorruptedException()
     {

@@ -20,6 +20,7 @@
 ## 为什么选择 GeneralZip？
 
 - **一套 API 覆盖多种格式** —— ZIP、7z、RAR、TAR、GZ、BZ2、XZ、Zstd、LZ4、Brotli、CPIO（读写），ISO9660 与 CAB（只读），魔数自动探测。再也不用为某个文件找专门的库。
+- **真实世界归档兼容** —— TAR 支持 PAX 扩展头/硬链接/GNU 长名，gzip 支持多 member 拼接，7z 覆盖 7-Zip 全部常规方法与 BCJ2 滤链（经 py7zr 互操作锚点回归）。
 - **正确的加密** —— WinZip AES 通用互通；**SM4-GM 国密**以文档化的自定义 ZIP 扩展实现；**SM2-GM 国密信封**（数据密钥经 SM2 公钥封装，公钥分发、无共享口令）；KDF 注册表可插拔；所有算法通过一个 `EncryptionAlgorithm` 开关切换。
 - **为应用而生** —— 完整事件系统（进度、交互取密、覆盖决策、错误策略）、全 API `CancellationToken`、`IProgress<T>` 支持、并行压缩/解压、`IAsyncEnumerable` 条目枚举、glob 过滤。
 - **核心包零第三方 NuGet 依赖** —— 密码学原语（SM3/SM4/SM2）与 TAR/CPIO 容器为纯 C# 实现，经 GB/T 标准向量锁定；原生编解码（7z/bzip2/xz/zstd/lz4/brotli）位于可选的 Rust 原生核心，全部纯 Rust，回调式流式转码零临时文件。
@@ -139,7 +140,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | 格式 | 读 | 写 | 加密读 | 加密写 |
 |---|:---:|:---:|:---:|:---:|
 | ZIP（Store/Deflate/**BZip2/Zstd/LZMA**/Zip64） | ✓ | ✓ | ZipCrypto / WinZip AES / **SM4-GM** / **SM2-GM** | ✓ |
-| 7z（LZMA2） | ✓ | ✓ | AES-256 | AES-256 |
+| 7z（读：LZMA/LZMA2/PPMd/BZip2/Deflate + BCJ2/BCJ×9/Delta 滤链；写：LZMA/LZMA2） | ✓ | ✓ | AES-256 | AES-256 |
 | RAR4/RAR5 | ✓ | —（专有） | ✓ 密码 | — |
 | TAR / TAR.GZ | ✓ | ✓ | — | — |
 | GZ | ✓（.NET 内置） | ✓（.NET 内置） | — | — |
@@ -148,7 +149,9 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 | ISO9660（+Joliet/Rock Ridge） | ✓ | —（只读） | — | — |
 | CAB | ✓（NONE/MSZIP/LZX） | —（只读） | — | — |
 
-> 7z/RAR 与 BZ2/XZ/ZSTD/LZ4/BROTLI 由 **Rust 原生核心**提供（全部纯 Rust crate），
+> 7z/RAR 与 BZ2/XZ/ZSTD/LZ4/BROTLI 由 **Rust 原生核心**提供（全部纯 Rust crate）；
+> 7z 读取基于 sevenz-rust2 0.27（经 py7zr/7-Zip 真实归档互操作验证，含 BCJ2 滤链、solid、
+> 多 block、非 ASCII 文件名；Deflate64 与 zstd-in-7z 明确拒绝——7-Zip 本体不产生后者），
 > 经回调式 FFI 流式转码，零临时文件。核心缺失时优雅降级：ZIP/TAR/CPIO/GZ（纯托管）
 > 与全部 ZIP 系加密不受影响。ZIP 条目可选用 BZip2/Zstd/LZMA 压缩方法（与 7-Zip/Info-ZIP 互通）。
 
@@ -183,7 +186,8 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
   ```powershell
   rustup-init.exe -y --default-toolchain stable-x86_64-pc-windows-gnu --profile minimal
   ```
-- RAR 支持（`rar` cargo feature）：额外需要 MSVC，默认关闭
+- RAR 支持（`rar` cargo feature）：需要 C++ 工具链（Windows 为 MSVC，GNU 工具链不可用），默认关闭；
+  Release 流水线在 win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64 上启用（linux-musl 与 win-arm64 降级）
 
 ### 手动部署原生核心
 
@@ -221,7 +225,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 src/GeneralZip/           组件库（托管核心 + 内置 Rust 原生核心绑定）
 native/generalzip-native/ Rust cdylib：7z/bzip2/xz/zstd/lz4 编解码（C ABI）
 native/dlltool-shim-rs/   windows-gnu raw-dylib 构建辅助
-tests/                    197 个托管测试 + 41 个原生集成测试：标准向量、互操作 oracle、事件、
+tests/                    207 个托管测试 + 53 个原生集成测试：标准向量、互操作 oracle、事件、
                           fixtures、健壮性、格式边界
 samples/                  示例 + 示例归档（fixtures）
 build/                    一键构建脚本
@@ -229,10 +233,17 @@ build/                    一键构建脚本
 
 ## 已知限制
 
-- RAR **仅读取** —— 压缩算法专有，任何合规实现均无法创建 RAR。
+- RAR **仅读取** —— 压缩算法专有，任何合规实现均无法创建 RAR。发布的原生核心
+  在 win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64 启用 RAR 读取
+  （linux-musl-x64 与 win-arm64 无 C++ 工具链而降级；能力位协商，缺失时格式不注册）。
+  Release 流水线 smoke test 对实际发布产物复检 RAR 读取。
 - 7z 归档不支持原地追加（Append/Convert 为读出→重写语义）。
 - SM4-GM 为自定义规范（ZIP 无官方 SM4 标准）；互通限于本组件与实现同一规范的第三方。
-- BZ2/XZ/ZSTD/LZ4 依赖原生核心；GZip 始终可用（纯托管）。
+- BZ2/XZ/ZSTD/LZ4 依赖原生核心；GZip 始终可用（纯托管，且支持多 member 拼接流）。
+- 7z 读取不含 Deflate64 与 zstd 方法（遇到即明确的 `UnsupportedCompressionMethod`）；
+  7z+brotli 支持标准 brotli 流与 zstdmt skippable-frame 变体，python-brotli 流式产物
+  （py7zr 创建）可解出全部数据但尾部校验失败——上游 brotli crate 与其 flush 语义的
+  兼容问题，行为为 fail-fast 不产生坏数据。
 - CAB 只读，支持 NONE（存储）/MSZIP/LZX 压缩文件夹；Quantum 以明确的
   `UnsupportedFormatException` 拒绝。ISO9660 亦只读。
 - 原生编码的主流路径（`gzp_codec_crun` → `stream.rs` 流式编码器）为**流式零临时文件**转码；

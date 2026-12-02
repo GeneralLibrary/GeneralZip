@@ -59,8 +59,8 @@ public static class GeneralZipNative
         }
 
         var status = compress
-            ? GzpNative.gzp_codec_compress(codec, src, dst)
-            : GzpNative.gzp_codec_decompress(codec, src, dst);
+            ? GzpNative.gzp_codec_compress(GzpNative.Utf8Z(codec), GzpNative.Utf8Z(src), GzpNative.Utf8Z(dst))
+            : GzpNative.gzp_codec_decompress(GzpNative.Utf8Z(codec), GzpNative.Utf8Z(src), GzpNative.Utf8Z(dst));
 
         if (status == GzpNative.GzpOk)
         {

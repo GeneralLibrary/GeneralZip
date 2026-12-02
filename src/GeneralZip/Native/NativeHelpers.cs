@@ -121,8 +121,8 @@ internal static class NativeCall
         var pwLen = password != null ? (uint)(password.Length - 1) : 0;
 
         var status = rar
-            ? GzpNative.gzp_rar_list_json(path, password, pwLen, null, 0, out var needed)
-            : GzpNative.gzp_7z_list_json(path, password, pwLen, null, 0, out needed);
+            ? GzpNative.gzp_rar_list_json(GzpNative.Utf8Z(path), password, pwLen, null, 0, out var needed)
+            : GzpNative.gzp_7z_list_json(GzpNative.Utf8Z(path), password, pwLen, null, 0, out needed);
 
         if (status == GzpNative.GzpOk)
         {
@@ -144,8 +144,8 @@ internal static class NativeCall
 
         var buffer = new byte[needed];
         status = rar
-            ? GzpNative.gzp_rar_list_json(path, password, pwLen, buffer, (uint)buffer.Length, out var written)
-            : GzpNative.gzp_7z_list_json(path, password, pwLen, buffer, (uint)buffer.Length, out written);
+            ? GzpNative.gzp_rar_list_json(GzpNative.Utf8Z(path), password, pwLen, buffer, (uint)buffer.Length, out var written)
+            : GzpNative.gzp_7z_list_json(GzpNative.Utf8Z(path), password, pwLen, buffer, (uint)buffer.Length, out written);
 
         if (status != GzpNative.GzpOk)
         {

@@ -65,16 +65,16 @@ internal static class GzpNative
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_list_json(
-        string path, byte[]? password, uint passwordLength, byte[]? output, uint capacity, out uint needed);
+        byte[] path, byte[]? password, uint passwordLength, byte[]? output, uint capacity, out uint needed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_extract(
-        string path, byte[]? password, uint passwordLength, long index, string destDir,
+        byte[] path, byte[]? password, uint passwordLength, long index, byte[] destDir,
         [MarshalAs(UnmanagedType.FunctionPtr)] ProgressCallbackStd? progress, IntPtr userData);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_compress(
-        string sourcesJson, string dest, byte[]? password, uint passwordLength,
+        byte[] sourcesJson, byte[] dest, byte[]? password, uint passwordLength,
         [MarshalAs(UnmanagedType.FunctionPtr)] ProgressCallbackStd? progress, IntPtr userData);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
@@ -90,11 +90,11 @@ internal static class GzpNative
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_writer_open(
-        string destination, byte[]? password, uint passwordLength, int encryptHeader, out IntPtr handle);
+        byte[] destination, byte[]? password, uint passwordLength, int encryptHeader, out IntPtr handle);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_writer_add(
-        IntPtr handle, string name, int isDirectory, long mtimeUnixSeconds, int hasMtime,
+        IntPtr handle, byte[] name, int isDirectory, long mtimeUnixSeconds, int hasMtime,
         [MarshalAs(UnmanagedType.FunctionPtr)] Gzp7zReadCallback? readCallback, IntPtr userData);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
@@ -107,7 +107,7 @@ internal static class GzpNative
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_entry_open(
-        string path, byte[]? password, uint passwordLength, ulong index, out IntPtr handle);
+        byte[] path, byte[]? password, uint passwordLength, ulong index, out IntPtr handle);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_7z_entry_read(
@@ -120,20 +120,20 @@ internal static class GzpNative
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_rar_list_json(
-        string path, byte[]? password, uint passwordLength, byte[]? output, uint capacity, out uint needed);
+        byte[] path, byte[]? password, uint passwordLength, byte[]? output, uint capacity, out uint needed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
     public static extern int gzp_rar_extract(
-        string path, byte[]? password, uint passwordLength, long index, string destDir,
+        byte[] path, byte[]? password, uint passwordLength, long index, byte[] destDir,
         [MarshalAs(UnmanagedType.FunctionPtr)] ProgressCallbackStd? progress, IntPtr userData);
 
     // ---------- 单文件编解码（bzip2 / lz4 / zstd；xz 见下方专用入口） ----------
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
-    public static extern int gzp_codec_compress(string codec, string src, string dst);
+    public static extern int gzp_codec_compress(byte[] codec, byte[] src, byte[] dst);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
-    public static extern int gzp_codec_decompress(string codec, string src, string dst);
+    public static extern int gzp_codec_decompress(byte[] codec, byte[] src, byte[] dst);
 
     // ---------- 流式编解码（回调推拉，零临时文件） ----------
 
@@ -154,12 +154,20 @@ internal static class GzpNative
     // ---------- xz ----------
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
-    public static extern int gzp_xz_compress(string src, string dst);
+    public static extern int gzp_xz_compress(byte[] src, byte[] dst);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Winapi)]
-    public static extern int gzp_xz_decompress(string src, string dst);
+    public static extern int gzp_xz_decompress(byte[] src, byte[] dst);
 
     // ---------- 工具 ----------
+
+    /// <summary>NUL 结尾的 UTF-8 字节串（P/Invoke string 参数禁用默认 ANSI 封送，显式传 UTF-8）。</summary>
+    public static byte[] Utf8Z(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        Array.Resize(ref bytes, bytes.Length + 1); // 结尾 NUL（Rust CStr 以 0 终止）
+        return bytes;
+    }
 
     public static byte[]? PasswordBytes(string? password)
     {
