@@ -79,9 +79,12 @@ jobs:
             target: aarch64-pc-windows-gnullvm
             use-dlltool-shim: true
             rar: false
+            llvm-mingw: '20261202'   # gnullvm 的链接器 aarch64-w64-mingw32-clang 来自 llvm-mingw
+          # 发行渠道不提供 i686 宿主工具链（stable-i686-pc-windows-msvc 不存在），
+          # 用 x64 宿主交叉编译到 i686；runner 上的 VS 自带 hostx64/x86 交叉工具。
           - rid: win-x86
             os: windows-latest
-            toolchain: stable-i686-pc-windows-msvc
+            toolchain: stable
             target: i686-pc-windows-msvc
             use-dlltool-shim: false
             rar: true
@@ -105,6 +108,17 @@ jobs:
       - name: Install cross toolchain
         if: matrix.cross
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.cross }}
+
+      - name: Install llvm-mingw (gnullvm linker)
+        if: matrix.llvm-mingw
+        shell: pwsh
+        run: |
+          $ver = "${{ matrix.llvm-mingw }}"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/llvm-mingw-$ver-ucrt-x86_64.zip"
+          curl.exe -L --fail --retry 3 -o llvm-mingw.zip $url
+          $dest = Join-Path $env:RUNNER_TEMP "llvm-mingw"
+          Expand-Archive llvm-mingw.zip -DestinationPath $dest -Force
+          Add-Content $env:GITHUB_PATH (Join-Path $dest "llvm-mingw-$ver-ucrt-x86_64\bin")
 
       - name: Configure ARM64 linker
         if: matrix.target == 'aarch64-unknown-linux-gnu'
