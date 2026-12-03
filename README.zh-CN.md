@@ -187,7 +187,7 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
   rustup-init.exe -y --default-toolchain stable-x86_64-pc-windows-gnu --profile minimal
   ```
 - RAR 支持（`rar` cargo feature）：需要 C++ 工具链（Windows 为 MSVC，GNU 工具链不可用），默认关闭；
-  Release 流水线在 win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64 上启用（linux-musl 与 win-arm64 降级）
+  Release 流水线在 win-x64/linux-x64/linux-arm64/osx-x64/osx-arm64 上启用（linux-musl-x64、win-arm64 与 win-x86 降级，见下）
 
 ### 手动部署原生核心
 
@@ -234,8 +234,9 @@ build/                    一键构建脚本
 ## 已知限制
 
 - RAR **仅读取** —— 压缩算法专有，任何合规实现均无法创建 RAR。发布的原生核心
-  在 win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64 启用 RAR 读取
-  （linux-musl-x64 与 win-arm64 无 C++ 工具链而降级；能力位协商，缺失时格式不注册）。
+  在 win-x64/linux-x64/linux-arm64/osx-x64/osx-arm64 启用 RAR 读取
+  （linux-musl-x64 与 win-arm64 无 C++ 工具链而降级；win-x86 因 unrar crate 的
+  32 位 Windows cdecl/stdcall 错配而降级；能力位协商，缺失时格式不注册）。
   Release 流水线 smoke test 对实际发布产物复检 RAR 读取。
 - 7z 归档不支持原地追加（Append/Convert 为读出→重写语义）。
 - SM4-GM 为自定义规范（ZIP 无官方 SM4 标准）；互通限于本组件与实现同一规范的第三方。

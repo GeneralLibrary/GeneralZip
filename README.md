@@ -226,8 +226,8 @@ Prerequisites:
   rustup-init.exe -y --default-toolchain stable-x86_64-pc-windows-gnu --profile minimal
   ```
 - RAR support (`rar` cargo feature): requires a C++ toolchain (MSVC on Windows; unavailable on GNU), off by default;
-  the release pipeline enables it on win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64
-  (linux-musl and win-arm64 degrade gracefully)
+  the release pipeline enables it on win-x64/linux-x64/linux-arm64/osx-x64/osx-arm64
+  (linux-musl-x64, win-arm64 and win-x86 degrade gracefully; see below)
 
 ### Deploying the native core manually
 
@@ -277,8 +277,9 @@ build/                    One-shot build script
 ## Known Limitations
 
 - RAR is **read-only** — the compression algorithm is proprietary; no compliant implementation can create RAR archives.
-  Release cores enable RAR reading on win-x64/win-x86/linux-x64/linux-arm64/osx-x64/osx-arm64
-  (linux-musl-x64 and win-arm64 lack a C++ toolchain and degrade; capability-negotiated).
+  Release cores enable RAR reading on win-x64/linux-x64/linux-arm64/osx-x64/osx-arm64
+  (linux-musl-x64 and win-arm64 lack a C++ toolchain and degrade; win-x86 degrades due to
+  an unrar crate 32-bit Windows cdecl/stdcall mismatch; capability-negotiated).
   The release pipeline smoke-tests RAR reading against the actual published artifact.
 - 7z archives cannot be appended in place; Append/Convert use read→rewrite semantics (producing a whole new archive).
 - SM4-GM / SM2-GM are custom specifications (ZIP has no official SM standards); interop is limited to this library and third parties implementing the same specs (see `docs/CRYPTO-SPEC.md`).

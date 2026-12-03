@@ -32,10 +32,12 @@ jobs:
   # 1) Build the native core for every RID
   #
   #    rar feature (unrar vendored C++ source) is enabled on targets with a
-  #    usable C++ toolchain: win-x64/win-x86 switched to MSVC (static CRT keeps
-  #    the DLL self-contained), linux gnu (host g++ / cross g++ for arm64),
-  #    macOS clang++. linux-musl (no musl C++ toolchain) and win-arm64
-  #    (gnullvm) ship without RAR and degrade gracefully at runtime.
+  #    usable C++ toolchain: win-x64 (MSVC, static CRT keeps the DLL
+  #    self-contained), linux gnu (host g++ / cross g++ for arm64),
+  #    macOS clang++. linux-musl (no musl C++ toolchain), win-arm64
+  #    (gnullvm) and win-x86 (32-bit cdecl/stdcall mismatch between unrar_sys
+  #    externs and vendored unrar PASCAL=__stdcall) ship without RAR and
+  #    degrade gracefully at runtime.
   #    windows-gnu remains the toolchain for gnullvm (dlltool shim for
   #    raw-dylib import libraries).
   # ------------------------------------------------------------------
@@ -82,12 +84,14 @@ jobs:
             llvm-mingw: '20261202'   # gnullvm 的链接器 aarch64-w64-mingw32-clang 来自 llvm-mingw
           # 发行渠道不提供 i686 宿主工具链（stable-i686-pc-windows-msvc 不存在），
           # 用 x64 宿主交叉编译到 i686；runner 上的 VS 自带 hostx64/x86 交叉工具。
+          # RAR 关闭：unrar_sys 的 extern 声明是 cdecl，而 vendored unrar 的 PASCAL
+          # （来自 windows.h）是 __stdcall，32 位必然错配（x64 约定坍缩才可用），上游未修。
           - rid: win-x86
             os: windows-latest
             toolchain: stable
             target: i686-pc-windows-msvc
             use-dlltool-shim: false
-            rar: true
+            rar: false
             static-crt: true
           - rid: osx-x64
             os: macos-15-intel
@@ -108,17 +112,6 @@ jobs:
       - name: Install cross toolchain
         if: matrix.cross
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.cross }}
-
-      - name: Install llvm-mingw (gnullvm linker)
-        if: matrix.llvm-mingw
-        shell: pwsh
-        run: |
-          $ver = "${{ matrix.llvm-mingw }}"
-          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/llvm-mingw-$ver-ucrt-x86_64.zip"
-          curl.exe -L --fail --retry 3 -o llvm-mingw.zip $url
-          $dest = Join-Path $env:RUNNER_TEMP "llvm-mingw"
-          Expand-Archive llvm-mingw.zip -DestinationPath $dest -Force
-          Add-Content $env:GITHUB_PATH (Join-Path $dest "llvm-mingw-$ver-ucrt-x86_64\bin")
 
       - name: Configure ARM64 linker
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -150,6 +143,20 @@ jobs:
         run: |
           $shim = (Resolve-Path "native/dlltool-shim-rs/target/release/gzdlltool.exe").Path
           "RUSTFLAGS=-C dlltool=$shim" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # 必须在 dlltool shim 构建【之后】再把 llvm-mingw 加进 PATH：llvm-mingw 的
+      # x86_64-w64-mingw32-gcc（lld，无 libgcc）会劫持 rustc 对宿主 windows-gnu
+      # 目标的链接器选择，导致 shim 自身编不过。
+      - name: Install llvm-mingw (gnullvm linker)
+        if: matrix.llvm-mingw
+        shell: pwsh
+        run: |
+          $ver = "${{ matrix.llvm-mingw }}"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/llvm-mingw-$ver-ucrt-x86_64.zip"
+          curl.exe -L --fail --retry 3 -o llvm-mingw.zip $url
+          $dest = Join-Path $env:RUNNER_TEMP "llvm-mingw"
+          Expand-Archive llvm-mingw.zip -DestinationPath $dest -Force
+          Add-Content $env:GITHUB_PATH (Join-Path $dest "llvm-mingw-$ver-ucrt-x86_64\bin")
 
       - name: Static CRT for musl cdylib
         if: contains(matrix.target, 'musl')
