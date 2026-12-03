@@ -99,8 +99,11 @@ jobs:
             target: x86_64-apple-darwin
             use-dlltool-shim: false
             rar: true
+          # 在 Intel runner 上交叉编译 arm64（Apple universal SDK 一等公民路径；
+          # cc crate 对 apple 交叉目标自动加 -arch arm64），规避 macOS arm64
+          # 托管 runner 的容量性排队失败（47119326170/47122495474）。
           - rid: osx-arm64
-            os: macos-latest
+            os: macos-15-intel
             toolchain: stable
             target: aarch64-apple-darwin
             use-dlltool-shim: false

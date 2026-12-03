@@ -27,9 +27,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run managed macOS tests on macos-15-intel so phase 1 only contends
-        # for one macOS arm64 runner (native-core osx-arm64); arm64 .NET +
-        # native execution is still exercised by integration (osx-arm64).
+        # Run managed macOS tests on macos-15-intel. Phase 1 (build + managed
+        # tests + native-core) needs NO arm64 runner at all: native-core
+        # osx-arm64 cross-compiles on Intel; arm64 .NET + native execution is
+        # still exercised by integration (osx-arm64), the only ARM consumer.
         os: [ ubuntu-latest, windows-latest, macos-15-intel ]
 
     steps:
@@ -111,8 +112,10 @@ jobs:
             toolchain: stable
             target: x86_64-apple-darwin
             use-dlltool-shim: false
+          # 在 Intel runner 上交叉编译 arm64（Apple universal SDK 一等公民路径），
+          # 规避 macOS arm64 托管 runner 的容量性排队失败（47119326170/47122495474）。
           - rid: osx-arm64
-            os: macos-latest
+            os: macos-15-intel
             toolchain: stable
             target: aarch64-apple-darwin
             use-dlltool-shim: false
