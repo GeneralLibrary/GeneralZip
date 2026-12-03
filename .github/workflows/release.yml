@@ -144,9 +144,10 @@ jobs:
           $shim = (Resolve-Path "native/dlltool-shim-rs/target/release/gzdlltool.exe").Path
           "RUSTFLAGS=-C dlltool=$shim" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # 必须在 dlltool shim 构建【之后】再把 llvm-mingw 加进 PATH：llvm-mingw 的
-      # x86_64-w64-mingw32-gcc（lld，无 libgcc）会劫持 rustc 对宿主 windows-gnu
-      # 目标的链接器选择，导致 shim 自身编不过。
+      # 刻意【不】把 llvm-mingw 加入 PATH：它的 x86_64-w64-mingw32-gcc（lld，
+      # 无 libgcc）会被 rustc 对宿主 windows-gnu 目标（build script、proc macro）
+      # 的链接器探测优先选中，导致宿主编译全部失败。改为按目标三元组显式指定
+      # gnullvm 的链接器绝对路径，llvm-mingw 只服务这一个交叉目标。
       - name: Install llvm-mingw (gnullvm linker)
         if: matrix.llvm-mingw
         shell: pwsh
@@ -156,7 +157,9 @@ jobs:
           curl.exe -L --fail --retry 3 -o llvm-mingw.zip $url
           $dest = Join-Path $env:RUNNER_TEMP "llvm-mingw"
           Expand-Archive llvm-mingw.zip -DestinationPath $dest -Force
-          Add-Content $env:GITHUB_PATH (Join-Path $dest "llvm-mingw-$ver-ucrt-x86_64\bin")
+          $clang = Join-Path $dest "llvm-mingw-$ver-ucrt-x86_64\bin\aarch64-w64-mingw32-clang.exe"
+          if (-not (Test-Path $clang)) { throw "llvm-mingw clang not found: $clang" }
+          "CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Static CRT for musl cdylib
         if: contains(matrix.target, 'musl')
