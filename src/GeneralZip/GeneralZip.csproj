@@ -16,12 +16,16 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <ApplicationIcon>..\..\docs\GeneralZip.ico</ApplicationIcon>
+    <PackageIcon>GeneralZip.png</PackageIcon>
     <!-- net8.0 声明 AOT 兼容：编译期验证无反射/动态代码使用 -->
     <IsAotCompatible Condition="'$(TargetFramework)' == 'net8.0'">true</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="..\..\docs\GeneralZip.png" Pack="true" PackagePath="." Visible="false" />
+    <None Include="..\..\docs\GeneralZip.ico" Pack="true" PackagePath="." Visible="false" />
   </ItemGroup>
 
   <!--

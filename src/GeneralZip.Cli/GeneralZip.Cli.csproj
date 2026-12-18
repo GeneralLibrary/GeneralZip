@@ -15,7 +15,14 @@
     <PackageTags>zip;7z;rar;compression;archive;cli;tool;sm4;sm2;guomi;encryption;tar;gzip;zstd;lz4;bzip2;xz;brotli;cpio;iso;cab</PackageTags>
     <PublishTrimmed>true</PublishTrimmed>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <ApplicationIcon>..\..\docs\GeneralZip.ico</ApplicationIcon>
+    <PackageIcon>GeneralZip.png</PackageIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\docs\GeneralZip.png" Pack="true" PackagePath="." Visible="false" />
+    <None Include="..\..\docs\GeneralZip.ico" Pack="true" PackagePath="." Visible="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\GeneralZip\GeneralZip.csproj" SetTargetFramework="TargetFramework=net8.0" />
