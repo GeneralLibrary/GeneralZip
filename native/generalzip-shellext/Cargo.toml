@@ -1,0 +1,33 @@
+[package]
+name = "generalzip-shellext"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "GeneralZip 的 Windows 资源管理器右键菜单扩展（COM IContextMenu，C ABI 导出 DllGetClassObject 等）"
+
+[lib]
+name = "generalzip_shellext"
+crate-type = ["cdylib"]
+
+[dependencies]
+# 只用 Win32 函数与结构体；COM 接口在 windows-sys 里是 *mut c_void，接口/vtable 由本 crate 手写。
+# 不用 raw-dylib：直接链 MinGW / MSVC 自带导入库，避免 windows-gnu 的 dlltool 垫片依赖。
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Memory",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
