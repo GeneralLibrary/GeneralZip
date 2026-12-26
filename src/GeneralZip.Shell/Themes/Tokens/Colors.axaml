@@ -1,0 +1,85 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+      语义色 token。取值来自 docs/UI设计规范.md §2（解析自 docs/1208设备软件ui优化.fig，与 Maxsoleg 同一份设计稿）。
+      视图与控件主题一律用 {DynamicResource} 引用这些键，不直接书写颜色值；
+      需要新颜色时先在这里登记成 token。
+      文件内的 {StaticResource} 只引用同文件中更靠前的键（编译期解析，不依赖加载顺序）。
+    -->
+
+    <!-- ========== 品牌 ========== -->
+    <!-- 主色：按钮、选中态、强调文字、图标 -->
+    <Color x:Key="GeneralZipBrandColor">#1F69E0</Color>
+    <SolidColorBrush x:Key="GeneralZipColorPrimary" Color="{StaticResource GeneralZipBrandColor}" />
+    <!-- 悬停/按下色由主色派生（设计稿未给出交互态） -->
+    <SolidColorBrush x:Key="GeneralZipColorPrimaryHover" Color="#3B7BE6" />
+    <SolidColorBrush x:Key="GeneralZipColorPrimaryPressed" Color="#1A58B8" />
+    <!-- 主色浅底：图标底框、选中项浅底 -->
+    <SolidColorBrush x:Key="GeneralZipColorPrimaryTint" Color="#EAF2FF" />
+    <SolidColorBrush x:Key="GeneralZipColorPrimaryTintHover" Color="#DCE8FF" />
+    <SolidColorBrush x:Key="GeneralZipColorPrimaryTintPressed" Color="#CFE0FF" />
+
+    <!-- ========== 背景与面 ========== -->
+    <!-- 页面底色（页头/侧栏/内容卡片之外露出的部分） -->
+    <SolidColorBrush x:Key="GeneralZipColorPageBackground" Color="#F3F6FB" />
+    <!-- 卡片面 -->
+    <SolidColorBrush x:Key="GeneralZipColorSurface" Color="#FFFFFF" />
+    <!-- 浅底面：信息片、次级按钮悬停底 -->
+    <SolidColorBrush x:Key="GeneralZipColorSurfaceSubtle" Color="#F7F9FD" />
+    <!-- 灰蓝底面：分段轨道、标签胶囊、禁用底 -->
+    <SolidColorBrush x:Key="GeneralZipColorSurfaceMuted" Color="#F2F4F8" />
+
+    <!-- ========== 描边 ========== -->
+    <SolidColorBrush x:Key="GeneralZipColorBorder" Color="#E8EDF5" />
+    <!-- 内容区内的卡片描边（半透明灰蓝） -->
+    <SolidColorBrush x:Key="GeneralZipColorBorderCard" Color="#C1CCDE" Opacity="0.5" />
+    <!-- 次级按钮描边 -->
+    <SolidColorBrush x:Key="GeneralZipColorBorderControl" Color="#DCE5F2" />
+    <!-- 信息统计片描边 -->
+    <SolidColorBrush x:Key="GeneralZipColorBorderStat" Color="#86AEEE" />
+    <!-- 分隔线 -->
+    <SolidColorBrush x:Key="GeneralZipColorDivider" Color="#F0F2F6" />
+
+    <!-- ========== 文字 ========== -->
+    <SolidColorBrush x:Key="GeneralZipColorText" Color="#293650" />
+    <SolidColorBrush x:Key="GeneralZipColorTextSecondary" Color="#52617A" />
+    <SolidColorBrush x:Key="GeneralZipColorTextTertiary" Color="#68758D" />
+    <SolidColorBrush x:Key="GeneralZipColorTextQuaternary" Color="#8390A3" />
+    <SolidColorBrush x:Key="GeneralZipColorTextMuted" Color="#99A2B3" />
+    <!-- 大号装饰性字符/图形的底色 -->
+    <SolidColorBrush x:Key="GeneralZipColorWatermark" Color="#C5CBD6" />
+    <!-- 主色/深色底上的文字与图标 -->
+    <SolidColorBrush x:Key="GeneralZipColorTextOnPrimary" Color="#FFFFFF" />
+
+    <!-- ========== 状态 ========== -->
+    <!-- 成功色按规范 §8 校准⑤取设计稿实测值 #37A877（青绿） -->
+    <SolidColorBrush x:Key="GeneralZipColorSuccess" Color="#37A877" />
+    <SolidColorBrush x:Key="GeneralZipColorSuccessSoft" Color="#37A877" Opacity="0.12" />
+    <SolidColorBrush x:Key="GeneralZipColorDanger" Color="#FF6077" />
+    <SolidColorBrush x:Key="GeneralZipColorDangerSoft" Color="#FF6077" Opacity="0.10" />
+    <!-- 中性态：无结果、等待中 -->
+    <SolidColorBrush x:Key="GeneralZipColorNeutral" Color="#8B95A7" />
+    <SolidColorBrush x:Key="GeneralZipColorNeutralSoft" Color="#8B95A7" Opacity="0.12" />
+
+    <!-- ========== 叠加 ========== -->
+    <SolidColorBrush x:Key="GeneralZipColorDialogMask" Color="#6625334C" />
+    <SolidColorBrush x:Key="GeneralZipColorDialogBorder" Color="#E5EBF4" />
+    <SolidColorBrush x:Key="GeneralZipColorDialogDivider" Color="#EDF1F6" />
+    <SolidColorBrush x:Key="GeneralZipColorCloseButton" Color="#F4F6FA" />
+    <SolidColorBrush x:Key="GeneralZipColorFieldBorder" Color="#DCE4EF" />
+    <SolidColorBrush x:Key="GeneralZipColorFieldText" Color="#33445E" />
+    <SolidColorBrush x:Key="GeneralZipColorFieldMuted" Color="#F5F7FA" />
+    <SolidColorBrush x:Key="GeneralZipColorReadOnly" Color="#8E99AA" />
+    <!-- 选中菜单项里的图标底框（主色上的半透明白） -->
+    <SolidColorBrush x:Key="GeneralZipColorOnPrimaryFaint" Color="#FFFFFF" Opacity="0.14" />
+
+    <!-- ========== 渐变 ========== -->
+    <!-- 内容区头左侧强调竖条（装饰用，不做大面积填充） -->
+    <LinearGradientBrush x:Key="GeneralZipBrushAccentBar" StartPoint="0%,0%" EndPoint="100%,0%">
+        <LinearGradientBrush.GradientStops>
+            <GradientStop Color="#4355FF" Offset="0" />
+            <GradientStop Color="#72A4FF" Offset="1" />
+        </LinearGradientBrush.GradientStops>
+    </LinearGradientBrush>
+</ResourceDictionary>

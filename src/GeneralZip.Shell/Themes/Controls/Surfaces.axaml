@@ -1,0 +1,56 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+      面与分隔（规范 §6.7）：卡片、信息片、统计小块、图标底框、分隔线。
+      内容区里的卡片与页面级卡片只差圆角、描边与投影强度，尺寸全部来自 Tokens/Metrics、Shadows。
+      带投影的面要求父容器不裁剪，并在四周留出足够的留白。
+    -->
+
+    <!-- 页面级卡片：页头、侧栏、内容区（圆角 18、Shell 投影） -->
+    <ControlTheme x:Key="GeneralZipShellCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurface}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorder}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusShell}" />
+        <Setter Property="BoxShadow" Value="{DynamicResource GeneralZipShadowShell}" />
+    </ControlTheme>
+
+    <!-- 内容区内的卡片（圆角 16、半透明灰蓝描边、Card 投影） -->
+    <ControlTheme x:Key="GeneralZipCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurface}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorderCard}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusCard}" />
+        <Setter Property="BoxShadow" Value="{DynamicResource GeneralZipShadowCard}" />
+    </ControlTheme>
+
+    <!-- 浅底信息片（圆角 10、浅底、细描边） -->
+    <ControlTheme x:Key="GeneralZipChip" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceSubtle}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorder}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusControl}" />
+    </ControlTheme>
+
+    <!-- 卡片内的统计小块（灰蓝底、无边框） -->
+    <ControlTheme x:Key="GeneralZipStatCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusInner}" />
+        <Setter Property="Padding" Value="16,12" />
+    </ControlTheme>
+
+    <!-- 图标底框：承放图标的主色浅底方块（40×40，圆角 12） -->
+    <ControlTheme x:Key="GeneralZipIconBox" TargetType="Border">
+        <Setter Property="Width" Value="40" />
+        <Setter Property="Height" Value="40" />
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorPrimaryTint}" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusInner}" />
+    </ControlTheme>
+
+    <!-- 横向分隔线（拉满所在容器宽度） -->
+    <ControlTheme x:Key="GeneralZipDivider" TargetType="Border">
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorDivider}" />
+    </ControlTheme>
+</ResourceDictionary>

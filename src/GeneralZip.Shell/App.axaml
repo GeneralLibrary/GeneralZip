@@ -1,0 +1,10 @@
+<Application x:Class="GeneralZip.Shell.App"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:themes="using:GeneralZip.Shell.Themes"
+             RequestedThemeVariant="Light">
+    <!-- 主题基线与 GeneralPack 同构：token + Semi 桥接，固定浅色 -->
+    <Application.Styles>
+        <themes:GeneralZipTheme />
+    </Application.Styles>
+</Application>

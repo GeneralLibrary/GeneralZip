@@ -1,0 +1,60 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+      尺寸 token：圆角与间距，取自 docs/UI设计规范.md §4。
+      圆角按使用部位命名（控件/卡片/页面级卡片……），间距按版式部位命名。
+    -->
+
+    <!-- ========== 圆角 ========== -->
+    <CornerRadius x:Key="GeneralZipRadiusSmall">8</CornerRadius>
+    <!-- 输入框、信息片、次级按钮（规范校准①：输入框不得大于按钮的 10） -->
+    <CornerRadius x:Key="GeneralZipRadiusControl">10</CornerRadius>
+    <!-- 分段控件轨道、页头 Logo 底框 -->
+    <CornerRadius x:Key="GeneralZipRadiusCompact">11</CornerRadius>
+    <!-- 侧栏菜单项内的图标底框 -->
+    <CornerRadius x:Key="GeneralZipRadiusNavIcon">9</CornerRadius>
+    <!-- 侧栏菜单项 -->
+    <CornerRadius x:Key="GeneralZipRadiusNavItem">13</CornerRadius>
+    <!-- 主操作按钮、功能卡片 -->
+    <CornerRadius x:Key="GeneralZipRadiusButton">14</CornerRadius>
+    <!-- 内容区内的卡片 -->
+    <CornerRadius x:Key="GeneralZipRadiusCard">16</CornerRadius>
+    <!-- 卡片内的统计小块 -->
+    <CornerRadius x:Key="GeneralZipRadiusInner">12</CornerRadius>
+    <!-- 页面级卡片：页头、侧栏、内容区 -->
+    <CornerRadius x:Key="GeneralZipRadiusShell">18</CornerRadius>
+
+    <!-- ========== 版式间距 ========== -->
+    <!-- 页面外边距：左、上、右、下（规范校准②：首页 T22/B19） -->
+    <Thickness x:Key="GeneralZipPageMargin">22,22,22,19</Thickness>
+    <!-- 页面级卡片之间的间距 -->
+    <x:Double x:Key="GeneralZipPageSpacing">16</x:Double>
+    <!-- 内容卡片内边距：左、上、右、下 -->
+    <Thickness x:Key="GeneralZipContentPadding">24,22,24,18</Thickness>
+    <!-- 内容区内各区块的间距 -->
+    <x:Double x:Key="GeneralZipContentSpacing">14</x:Double>
+    <Thickness x:Key="GeneralZipDialogBodyMargin">32,30</Thickness>
+    <Thickness x:Key="GeneralZipDialogFooterPadding">32,18,32,18</Thickness>
+    <Thickness x:Key="GeneralZipDialogHeaderPadding">28,0</Thickness>
+    <Thickness x:Key="GeneralZipNoticePadding">18</Thickness>
+    <x:Double x:Key="GeneralZipFormFieldHeight">26</x:Double>
+    <x:Double x:Key="GeneralZipFormRowSpacing">8</x:Double>
+    <x:Double x:Key="GeneralZipFormColumnSpacing">10</x:Double>
+    <!-- 表单标签列定宽：按最长的英文标签（Compressor / Install dir / makensis path ≈95px）留余量 -->
+    <x:Double x:Key="GeneralZipFormLabelWidth">96</x:Double>
+    <x:Double x:Key="GeneralZipActionSpacing">8</x:Double>
+    <x:Double x:Key="GeneralZipDialogHeaderHeight">40</x:Double>
+    <x:Double x:Key="GeneralZipDialogCloseSize">30</x:Double>
+    <x:Double x:Key="GeneralZipDialogWidth">666</x:Double>
+    <x:Double x:Key="GeneralZipDialogWideWidth">1220</x:Double>
+
+    <!-- ========== 固定尺寸（主界面版式） ========== -->
+    <x:Double x:Key="GeneralZipHeaderHeight">78</x:Double>
+    <!-- 版式网格的列宽/行高必须定义为 GridLength：DynamicResource 在运行期不做类型转换，
+         Double 赋给 ColumnDefinition / RowDefinition 会抛 InvalidCastException -->
+    <!-- 侧栏列宽 -->
+    <GridLength x:Key="GeneralZipSidebarColumn">210</GridLength>
+    <!-- 页头行高 -->
+    <GridLength x:Key="GeneralZipHeaderRow">78</GridLength>
+</ResourceDictionary>

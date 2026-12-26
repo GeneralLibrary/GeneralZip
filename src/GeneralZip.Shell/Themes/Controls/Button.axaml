@@ -1,0 +1,224 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+
+
+    <!--
+
+      按钮：全部 BasedOn Semi 的 Button 主题，复用其模板与交互，只改外观（docs/UI设计规范.md §6.1）。
+
+      Semi 的按钮模板不把 Background 直接 TemplateBinding 到模板根，而是由主题样式写到模板部件
+
+      ContentPresenter#PART_ContentPresenter 上，所以悬停/按下/禁用等状态也必须针对该部件覆盖。
+
+      清阴影必须写 BoxShadow=none，不能写 {x:Null}（模板部件选择器下会编译成空字符串，运行期抛异常）。
+
+    -->
+
+
+
+    <!-- 无外观按钮：透明底、无边框、内容拉伸，用作"整块可点击"的容器 -->
+
+    <ControlTheme x:Key="GeneralZipBareButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+
+        <Setter Property="Background" Value="Transparent" />
+
+        <Setter Property="BorderBrush" Value="Transparent" />
+
+        <Setter Property="BorderThickness" Value="0" />
+
+        <Setter Property="Padding" Value="0" />
+
+        <Setter Property="MinHeight" Value="0" />
+
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+
+        <Setter Property="VerticalAlignment" Value="Stretch" />
+
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+
+        <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorPrimaryTint}" />
+
+            <Setter Property="BorderBrush" Value="Transparent" />
+
+        </Style>
+
+        <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+
+            <Setter Property="BorderBrush" Value="Transparent" />
+
+        </Style>
+
+    </ControlTheme>
+
+
+
+    <!-- 主操作按钮：主色实底、带主色投影（规范 §6.1：MinHeight 46、Padding 18,10、r10、字 16/Medium、白字） -->
+
+    <ControlTheme x:Key="GeneralZipPrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorPrimary}" />
+
+        <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorPrimary}" />
+
+        <Setter Property="BorderThickness" Value="1" />
+
+        <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextOnPrimary}" />
+
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusControl}" />
+
+        <Setter Property="MinHeight" Value="46" />
+
+        <Setter Property="Padding" Value="18,10" />
+
+        <Setter Property="FontSize" Value="{DynamicResource GeneralZipFontSizeBodyLarge}" />
+
+        <Setter Property="FontWeight" Value="{DynamicResource GeneralZipFontWeightMedium}" />
+
+        <Setter Property="VerticalAlignment" Value="Center" />
+
+        <!-- 前景必须覆盖到模板部件：Semi 把文字前景写在 PART_ContentPresenter 上（键经桥接层已变主色） -->
+
+        <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="BoxShadow" Value="{DynamicResource GeneralZipShadowPrimaryButton}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextOnPrimary}" />
+
+        </Style>
+
+        <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorPrimaryHover}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorPrimaryHover}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextOnPrimary}" />
+
+        </Style>
+
+        <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorPrimaryPressed}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorPrimaryPressed}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextOnPrimary}" />
+
+        </Style>
+
+        <Style Selector="^:disabled /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorder}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextMuted}" />
+
+            <Setter Property="BoxShadow" Value="none" />
+
+        </Style>
+
+    </ControlTheme>
+
+
+
+    <!-- 次级按钮：白底、灰蓝描边，悬停转浅底，与主操作按钮成对使用 -->
+
+    <ControlTheme x:Key="GeneralZipSecondaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurface}" />
+
+        <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorderControl}" />
+
+        <Setter Property="BorderThickness" Value="1" />
+
+        <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextSecondary}" />
+
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusControl}" />
+
+        <Setter Property="MinHeight" Value="46" />
+
+        <Setter Property="Padding" Value="18,10" />
+
+        <Setter Property="FontSize" Value="{DynamicResource GeneralZipFontSizeBodyLarge}" />
+
+        <Setter Property="VerticalAlignment" Value="Center" />
+
+        <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextSecondary}" />
+
+        </Style>
+
+        <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceSubtle}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorPrimaryTint}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorText}" />
+
+        </Style>
+
+        <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorderControl}" />
+
+        </Style>
+
+        <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorderControl}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextSecondary}" />
+
+        </Style>
+
+        <Style Selector="^:disabled /template/ ContentPresenter#PART_ContentPresenter">
+
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+
+            <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorder}" />
+
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextMuted}" />
+
+        </Style>
+
+    </ControlTheme>
+
+
+
+    <!-- 紧凑主/次按钮：表单行内的"选择"等（矮一档，40 高） -->
+
+    <ControlTheme x:Key="GeneralZipPrimaryCompactButton" TargetType="Button" BasedOn="{StaticResource GeneralZipPrimaryButton}">
+
+        <Setter Property="MinHeight" Value="40" />
+
+        <Setter Property="Padding" Value="14,6" />
+
+    </ControlTheme>
+
+
+
+    <ControlTheme x:Key="GeneralZipSecondaryCompactButton" TargetType="Button" BasedOn="{StaticResource GeneralZipSecondaryButton}">
+
+        <Setter Property="MinHeight" Value="40" />
+
+        <Setter Property="Padding" Value="14,6" />
+
+    </ControlTheme>
+
+</ResourceDictionary>
+

@@ -1,0 +1,137 @@
+<Window x:Class="GeneralZip.Shell.Views.CompressDialog"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GeneralZip — 添加到压缩包"
+        Width="714" SizeToContent="Height"
+        MinWidth="660"
+        WindowStartupLocation="CenterScreen"
+        CanResize="False"
+        ExtendClientAreaToDecorationsHint="True"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        TransparencyBackgroundFallback="Transparent"
+        Background="Transparent"
+        FontFamily="{DynamicResource SemiFontFamilyRegular}">
+    <!-- 自绘窗体：透明留白承载阴影 → RootFrame 白卡（r18 + 阴影） → 内容
+         尺寸比例参照 7-Zip「添加到压缩包」：内容宽 666、控件高 26、行间空隙 8、字 13 -->
+    <Grid x:Name="RootChrome" Margin="24">
+        <Border x:Name="RootFrame"
+                Background="{DynamicResource GeneralZipColorSurface}"
+                CornerRadius="{DynamicResource GeneralZipRadiusShell}"
+                BoxShadow="{DynamicResource GeneralZipShadowWindow}"
+                Padding="6">
+            <Grid Margin="16,4,16,14" RowDefinitions="Auto,Auto,Auto,*">
+
+                <!-- 标题栏：标题 + 拖动热区 + 自绘关闭钮 -->
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,2,0,0">
+                    <Border Background="Transparent" PointerPressed="OnTitleBarPointerPressed">
+                        <TextBlock Text="添加到压缩包" IsHitTestVisible="False"
+                                   FontSize="{DynamicResource GeneralZipFontSizeDialogTitle}"
+                                   FontWeight="{DynamicResource GeneralZipFontWeightBold}"
+                                   Foreground="{DynamicResource GeneralZipColorText}" VerticalAlignment="Center" />
+                    </Border>
+                    <Button Grid.Column="1" Classes="Caption Close" Theme="{StaticResource GeneralZipCaptionButton}" Click="OnCloseClick">
+                        <Path Width="16" Height="16" Stretch="None"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.5" Data="M4,4 L12,12 M12,4 L4,12" />
+                    </Button>
+                </Grid>
+
+                <!-- 压缩包路径 -->
+                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,8,0,0">
+                    <TextBlock Text="压缩包(A):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                               Foreground="{DynamicResource GeneralZipColorText}"
+                               FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                    <TextBox x:Name="ArchiveBox" Grid.Column="1" Theme="{StaticResource GeneralZipInputBox}" VerticalContentAlignment="Center" />
+                    <Button x:Name="BrowseButton" Grid.Column="2" Content="..." Theme="{StaticResource GeneralZipSecondaryCompactButton}"
+                            MinWidth="52" VerticalAlignment="Center" Click="OnBrowse" />
+                </Grid>
+
+                <!-- 左：压缩选项 / 右：常规 + 加密（图比例：右列 GroupBox 296 宽） -->
+                <Grid Grid.Row="2" ColumnDefinitions="*,296" ColumnSpacing="14" Margin="0,10,0,0">
+                    <!-- 左列：压缩选项 -->
+                    <Grid Grid.Column="0" ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+                          ColumnSpacing="8" RowSpacing="{DynamicResource GeneralZipFormRowSpacing}">
+                        <TextBlock Grid.Row="0" Text="压缩格式(F):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        <ComboBox x:Name="FormatBox" Grid.Row="0" Grid.Column="1" MinWidth="178" MinHeight="26"
+                                  HorizontalAlignment="Left" SelectionChanged="OnFormatChanged" />
+                        <TextBlock Grid.Row="1" Text="压缩等级(L):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        <ComboBox x:Name="LevelBox" Grid.Row="1" Grid.Column="1" MinWidth="178" MinHeight="26"
+                                  HorizontalAlignment="Left" SelectedIndex="2" />
+                        <TextBlock Grid.Row="2" Text="压缩方法(M):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        <ComboBox x:Name="MethodBox" Grid.Row="2" Grid.Column="1" MinWidth="178" MinHeight="26"
+                                  HorizontalAlignment="Left" SelectedIndex="0" />
+                        <TextBlock Grid.Row="3" Text="CPU 线程数:" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        <NumericUpDown x:Name="ThreadsBox" Grid.Row="3" Grid.Column="1" MinWidth="178" MinHeight="26"
+                                       HorizontalAlignment="Left" Minimum="1" Maximum="128" Increment="1" Value="8" />
+                        <TextBlock Grid.Row="4" Text="分卷大小(V):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        <TextBox x:Name="VolumeBox" Grid.Row="4" Grid.Column="1" Theme="{StaticResource GeneralZipInputBox}"
+                                 MinWidth="178" HorizontalAlignment="Left" PlaceholderText="空 = 不分卷（如 100M）" />
+                    </Grid>
+
+                    <!-- 右列：更新方式 + 选项 GroupBox + 加密 GroupBox -->
+                    <StackPanel Grid.Column="1" Spacing="{DynamicResource GeneralZipFormRowSpacing}">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                            <TextBlock Text="更新方式(U):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                            <ComboBox x:Name="UpdateBox" Grid.Column="1" MinHeight="26" />
+                        </Grid>
+
+                        <!-- 选项 GroupBox（标题嵌边框线） -->
+                        <Grid Margin="0,8,0,0">
+                            <Border BorderBrush="{DynamicResource GeneralZipColorBorderControl}" BorderThickness="1" CornerRadius="4"
+                                    Margin="0,7,0,0" Padding="12,8,12,10">
+                                <CheckBox x:Name="DeleteSourceBox" Content="操作完成后删除源文件" />
+                            </Border>
+                            <TextBlock Text="选项" Background="{DynamicResource GeneralZipColorSurface}" Padding="4,0"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,0,0,0"
+                                       Foreground="{DynamicResource GeneralZipColorTextSecondary}"
+                                       FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        </Grid>
+
+                        <!-- 加密 GroupBox -->
+                        <Grid>
+                            <Border BorderBrush="{DynamicResource GeneralZipColorBorderControl}" BorderThickness="1" CornerRadius="4"
+                                    Margin="0,7,0,0" Padding="12,8,12,10">
+                                <StackPanel Spacing="{DynamicResource GeneralZipFormRowSpacing}">
+                                    <Grid RowDefinitions="Auto,Auto,Auto,Auto"
+                                          RowSpacing="{DynamicResource GeneralZipFormRowSpacing}">
+                                        <TextBlock Grid.Row="0" Text="输入密码:" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                                        <TextBox x:Name="PasswordBox" Grid.Row="1" Theme="{StaticResource GeneralZipInputBox}" />
+                                        <TextBlock Grid.Row="2" Text="重新输入:" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                                        <TextBox x:Name="PasswordBox2" Grid.Row="3" Theme="{StaticResource GeneralZipInputBox}" />
+                                    </Grid>
+                                    <CheckBox x:Name="ShowPasswordBox" Content="显示密码(S)" IsCheckedChanged="OnShowPasswordChanged" />
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                        <TextBlock x:Name="AlgorithmLabel" Text="加密算法:" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource GeneralZipColorText}" FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                                        <ComboBox x:Name="AlgorithmBox" Grid.Column="1" MinHeight="26" />
+                                    </Grid>
+                                    <TextBlock x:Name="SevenZipNote" Text="7z 格式自带 AES-256 加密，输入密码即启用"
+                                               Classes="FooterNote" TextWrapping="Wrap" IsVisible="False" />
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Text="加密" Background="{DynamicResource GeneralZipColorSurface}" Padding="4,0"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,0,0,0"
+                                       Foreground="{DynamicResource GeneralZipColorTextSecondary}"
+                                       FontSize="{DynamicResource GeneralZipFontSizeBody}" />
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 底栏 -->
+                <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource GeneralZipActionSpacing}" Margin="0,12,0,0">
+                    <Button x:Name="OkButton" Content="确定" Theme="{StaticResource GeneralZipPrimaryButton}" MinWidth="84" Click="OnOk" />
+                    <Button Content="取消" Theme="{StaticResource GeneralZipSecondaryButton}" MinWidth="84" Click="OnCancel" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

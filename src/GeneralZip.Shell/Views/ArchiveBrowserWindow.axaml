@@ -1,0 +1,98 @@
+<Window x:Class="GeneralZip.Shell.Views.ArchiveBrowserWindow"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:models="using:GeneralZip.Shell.Views"
+        x:DataType="models:ArchiveBrowserWindow"
+        Title="GeneralZip — 查看压缩包"
+        Width="868" Height="640"
+        MinWidth="760" MinHeight="520"
+        WindowStartupLocation="CenterScreen"
+        CanResize="False"
+        ExtendClientAreaToDecorationsHint="True"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        TransparencyBackgroundFallback="Transparent"
+        Background="Transparent"
+        FontFamily="{DynamicResource SemiFontFamilyRegular}">
+    <!-- 自绘窗体：透明留白承载阴影 → RootFrame 白卡（r18 + 阴影） → 内容 -->
+    <Grid x:Name="RootChrome" Margin="24">
+        <Border x:Name="RootFrame"
+                Background="{DynamicResource GeneralZipColorSurface}"
+                CornerRadius="{DynamicResource GeneralZipRadiusShell}"
+                BoxShadow="{DynamicResource GeneralZipShadowWindow}"
+                Padding="6">
+            <Grid Margin="16,4,16,14" RowDefinitions="Auto,Auto,*,Auto,Auto">
+
+                <!-- 标题栏：标题 + 拖动热区 + 自绘关闭钮 -->
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,2,0,0">
+                    <Border Background="Transparent" PointerPressed="OnTitleBarPointerPressed">
+                        <StackPanel Orientation="Vertical" Spacing="2" IsHitTestVisible="False">
+                            <TextBlock Text="查看压缩包"
+                                       FontSize="{DynamicResource GeneralZipFontSizeDialogTitle}"
+                                       FontWeight="{DynamicResource GeneralZipFontWeightBold}"
+                                       Foreground="{DynamicResource GeneralZipColorText}" />
+                            <TextBlock x:Name="ArchiveInfo" Classes="PageDescription" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Border>
+                    <Button Grid.Column="1" Classes="Caption Close" Theme="{StaticResource GeneralZipCaptionButton}" Click="OnCloseClick">
+                        <Path Width="16" Height="16" Stretch="None"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.5" Data="M4,4 L12,12 M12,4 L4,12" />
+                    </Button>
+                </Grid>
+
+                <!-- 列头 -->
+                <Grid Grid.Row="1" Margin="4,10,12,6" ColumnDefinitions="32,*,96,96,130">
+                    <CheckBox Grid.Column="0" x:Name="SelectAllBox" Click="OnSelectAllClick" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="条目名" Classes="SectionCaption" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="大小" Classes="SectionCaption" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="压缩后" Classes="SectionCaption" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="修改时间" Classes="SectionCaption" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+
+                <!-- 条目列表 -->
+                <ListBox Grid.Row="2" x:Name="EntryList" ItemsSource="{Binding Entries}"
+                         SelectionMode="Single" BorderThickness="0" Padding="0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="models:BrowserEntry">
+                            <Grid Margin="0,1" ColumnDefinitions="32,*,96,96,130">
+                                <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" IsEnabled="{Binding Selectable}"
+                                          VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource GeneralZipColorText}" />
+                                    <TextBlock Text="{Binding EncText}" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource GeneralZipColorPrimary}"
+                                               FontSize="{DynamicResource GeneralZipFontSizeCaption}" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="2" Text="{Binding SizeText}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource GeneralZipColorTextSecondary}" />
+                                <TextBlock Grid.Column="3" Text="{Binding CompressedText}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource GeneralZipColorTextSecondary}" />
+                                <TextBlock Grid.Column="4" Text="{Binding TimeText}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource GeneralZipColorTextTertiary}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- 解压目标 -->
+                <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,12,0,0">
+                    <TextBlock Text="解压到(T):" Width="{DynamicResource GeneralZipFormLabelWidth}" VerticalAlignment="Center"
+                               Foreground="{DynamicResource GeneralZipColorTextTertiary}"
+                               FontSize="{DynamicResource GeneralZipFontSizeBodyLarge}" />
+                    <TextBox x:Name="DestBox" Grid.Column="1" Theme="{StaticResource GeneralZipInputBox}" VerticalContentAlignment="Center" />
+                    <Button x:Name="BrowseButton" Grid.Column="2" Content="浏览..." Theme="{StaticResource GeneralZipSecondaryCompactButton}"
+                            VerticalAlignment="Center" Click="OnBrowseClick" />
+                </Grid>
+
+                <!-- 底栏 -->
+                <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource GeneralZipActionSpacing}" Margin="0,14,0,0">
+                    <Button x:Name="ExtractButton" Content="解压所选" Theme="{StaticResource GeneralZipPrimaryButton}" MinWidth="84" Click="OnExtractClick" />
+                    <Button Content="关闭" Theme="{StaticResource GeneralZipSecondaryButton}" MinWidth="84" Click="OnCloseClick" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

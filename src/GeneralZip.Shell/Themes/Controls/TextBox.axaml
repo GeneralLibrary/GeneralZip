@@ -1,0 +1,18 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+      输入框（规范 §6.2/§6.3）：BasedOn Semi 的 TextBox 主题，只调外观——白底、灰蓝细描边、
+      圆角 8、最小高 36、正文 16、左对齐、水平内边距 12（与设计稿路径输入框一致）。
+      焦点、校验错误等状态沿用 Semi（焦点描边已由桥接层换成本库主色）。
+    -->
+    <ControlTheme x:Key="GeneralZipInputBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+        <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurface}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GeneralZipColorBorderControl}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusSmall}" />
+        <Setter Property="MinHeight" Value="26" />
+        <Setter Property="FontSize" Value="{DynamicResource GeneralZipFontSizeBodyLarge}" />
+        <Setter Property="Padding" Value="10,3" />
+    </ControlTheme>
+</ResourceDictionary>
