@@ -358,3 +358,83 @@ jobs:
           name: fuzz-findings
           path: fuzz-findings/
           if-no-files-found: ignore
+
+  # ------------------------------------------------------------------
+  # 6) Installer smoke: build the Windows Setup exe (shell extension +
+  #    self-contained Shell publish + makensis) and round-trip a silent
+  #    install / uninstall on a clean runner, verifying files and the
+  #    registry entries (COM context menu + "Programs and Features").
+  # ------------------------------------------------------------------
+  installer-smoke:
+    name: installer smoke (Setup exe)
+    runs-on: windows-latest
+    needs: [ native-core ]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+
+      - name: Rust cache (shell extension)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/generalzip-shellext
+          key: installer
+
+      - name: Cache NSIS toolchain
+        uses: actions/cache@v4
+        with:
+          path: installer/tools/nsis
+          key: nsis-3.13
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-core-win-x64
+          path: native-core-win-x64
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $core = (Resolve-Path "native-core-win-x64/generalzip_native.dll").Path
+          & installer/make-installer.ps1 -Version "0.0.$env:GITHUB_RUN_NUMBER" -NativeDll $core
+          if ($LASTEXITCODE -ne 0) { throw "make-installer.ps1 failed" }
+          Get-ChildItem installer/output/GeneralZip-Setup-*.exe | Format-List Name, Length
+
+      - name: Silent install / uninstall round-trip
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem "installer/output/GeneralZip-Setup-*.exe" | Select-Object -First 1).FullName
+          $inst = Join-Path $env:ProgramFiles "GeneralZip"
+          # 字面键名里有 *（HKLM\SOFTWARE\Classes\*\shellex\...），必须用 -LiteralPath 防 PowerShell 通配
+          $keys = @(
+            "HKLM:\SOFTWARE\Classes\CLSID\{7D4E2A61-3C58-4B9F-A2E1-6F8D1C5B0E93}",
+            "HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\GeneralZip",
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GeneralZip"
+          )
+
+          Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+          foreach ($f in @("GeneralZip.Shell.exe", "generalzip_native.dll", "generalzip_shellext.dll",
+                           "libSkiaSharp.dll", "av_libglesv2.dll", "Uninstall.exe")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $inst $f))) { throw "not installed: $f" }
+          }
+          foreach ($key in $keys) {
+            if (-not (Test-Path -LiteralPath $key)) { throw "registry key missing after install: $key" }
+          }
+
+          Start-Process -FilePath (Join-Path $inst "Uninstall.exe") -ArgumentList "/S" -Wait
+          # 静默卸载器会派生 Au__.exe 副本再退出，-Wait 返回时可能还没删完；轮询等待
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep -Seconds 2
+            $gone = -not (Test-Path -LiteralPath $keys[2])
+          } while (-not $gone -and (Get-Date) -lt $deadline)
+          if (-not $gone) { throw "uninstall did not remove the registry entry" }
+          if (Test-Path -LiteralPath $inst) { throw "install directory still present after uninstall: $inst" }
+          "INSTALLER SMOKE OK" | Out-File $env:GITHUB_STEP_SUMMARY -Append

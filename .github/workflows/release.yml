@@ -4,9 +4,11 @@ name: Release
 #   git tag v1.1.0 && git push origin v1.1.0
 #
 # Pipeline: RID matrix native build → pack the single GeneralZip NuGet (native
-# cores embedded under runtimes/<RID>/native) → run smoke tests → login to
-# nuget.org via Trusted Publishing (OIDC, same model as GeneralUpdate) → push
-# to NuGet.org → GitHub Release with a conventional-commit changelog.
+# cores embedded under runtimes/<RID>/native) → run smoke tests → build the
+# Windows Setup installer from the release win-x64 core → login to nuget.org
+# via Trusted Publishing (OIDC, same model as GeneralUpdate) → push to
+# NuGet.org → GitHub Release with a conventional-commit changelog and the
+# Setup exe attached.
 
 on:
   push:
@@ -320,8 +322,86 @@ jobs:
           path: artifacts/nuget/*
 
   # ------------------------------------------------------------------
+  # 2b) Windows Setup installer, built from the release win-x64 core
+  #
+  #     installer/make-installer.ps1 builds the Explorer shell extension
+  #     (cargo), publishes GeneralZip.Shell as a self-contained single file
+  #     and compiles installer/GeneralZip.nsi with makensis (bootstrapped
+  #     into installer/tools/nsis on first use). The native core is the one
+  #     from the matrix above (MSVC, static CRT, RAR enabled) — the same DLL
+  #     the NuGet package ships.
+  # ------------------------------------------------------------------
+  installer:
+    name: Windows installer
+    runs-on: windows-latest
+    needs: [ native-core ]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+
+      - name: Rust cache (shell extension)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/generalzip-shellext
+          key: installer
+
+      - name: Cache NSIS toolchain
+        uses: actions/cache@v4
+        with:
+          path: installer/tools/nsis
+          key: nsis-3.13
+
+      - name: Download release win-x64 native core
+        uses: actions/download-artifact@v4
+        with:
+          name: native-core-win-x64
+          path: native-core-win-x64
+
+      - name: Set version from tag
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DISPATCH_VERSION: ${{ inputs.package_version }}
+        run: |
+          if ($env:REF_TYPE -eq "tag") {
+            $version = $env:REF_NAME -replace '^v', ''
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:DISPATCH_VERSION)) {
+            $version = $env:DISPATCH_VERSION
+          } else {
+            $version = "0.0.1-manual.$env:GITHUB_RUN_NUMBER"
+          }
+          if ($version -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z') {
+            throw "Invalid package version: $version"
+          }
+          "PACKAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build installer (Setup exe)
+        shell: pwsh
+        run: |
+          $core = (Resolve-Path "native-core-win-x64/generalzip_native.dll").Path
+          & installer/make-installer.ps1 -Version $env:PACKAGE_VERSION -NativeDll $core
+          if ($LASTEXITCODE -ne 0) { throw "make-installer.ps1 failed" }
+          Get-ChildItem installer/output/GeneralZip-Setup-*.exe | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-setup
+          path: installer/output/GeneralZip-Setup-*.exe
+
+  # ------------------------------------------------------------------
   # 3) Publish to NuGet.org (Trusted Publishing, OIDC) + create the GitHub
-  #    Release with a categorized changelog (same model as GeneralUpdate).
+  #    Release with a categorized changelog and the Setup installer (same
+  #    model as GeneralUpdate).
   #
   #    One-time prerequisites (mirror GeneralUpdate):
   #      a) repo secret NUGET_USER = the nuget.org profile/username that owns
@@ -334,7 +414,7 @@ jobs:
     name: publish + GitHub Release
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    needs: [ pack ]
+    needs: [ pack, installer ]
     permissions:
       contents: write   # GitHub Release creation
       id-token: write   # nuget.org Trusted Publishing (OIDC)
@@ -348,6 +428,11 @@ jobs:
         with:
           name: nuget-packages
           path: artifacts/nuget
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-setup
+          path: artifacts/installer
 
       - name: 登录 nuget.org (OIDC → 临时 API Key)
         uses: NuGet/login@v1
@@ -439,3 +524,4 @@ jobs:
           files: |
             artifacts/nuget/*.nupkg
             artifacts/nuget/*.snupkg
+            artifacts/installer/*.exe

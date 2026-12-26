@@ -19,9 +19,11 @@ native/generalzip-shellext/target/
 TestResults/
 *.trx
 
-# Installer (GeneralPack) work dirs
+# Installer (NSIS) work dirs
 installer/publish/
 installer/output/
+# NSIS toolchain fetched by installer/get-nsis.ps1 (not committed)
+installer/tools/
 shell-crash.log
 
 # Local tooling state

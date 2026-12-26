@@ -55,23 +55,34 @@ dotnet add package GeneralZip
   勾选任意条目解压到指定目录。
 - 多选文件 / 多个归档一次传入（`IDataObject::CF_HDROP`）。
 
-构建与打包：
+构建安装包（一条命令）：
 
 ```
 powershell -ExecutionPolicy Bypass -File installer\make-installer.ps1
 ```
 
 脚本依次完成：原生核心检查 → `cargo build` 右键菜单扩展（`native/generalzip-shellext`）→
-Shell 发布 → 复制两个原生 DLL 到 `installer\publish` → 同步 `.gpack`。随后用
-[GeneralPack](https://github.com/GeneralLibrary/GeneralPack) 打开 `installer\GeneralZip.gpack`
-点「制作」，得到 `installer\output\GeneralZip-Setup-<版本>.exe`（NSIS 内核，perMachine
-安装、含卸载器）。静默安装：`GeneralZip-Setup-<版本>.exe /S`。
+Shell 自包含单文件发布 → 复制两个原生 DLL 到 `installer\publish` → 用 NSIS 编译
+`installer\GeneralZip.nsi`，得到 `installer\output\GeneralZip-Setup-<版本>.exe`。
+NSIS 3.13 在首次运行时自动下载到 `installer\tools\nsis`（下载经 SHA-256 校验；
+`-NsisPath` 可指向已安装的 makensis）。
 
-右键菜单的注册 / 清理由 `.gpack` 的 `advanced.beforeInstall` / `afterInstall` / `uninstallHook`
-钩子完成。安装器是 32 位进程，`RegDLL` 加载不了 x64 的扩展 DLL，所以与 7-Zip 一样直接写
-注册表（CLSID / Approved / `*`·`Directory`·`Folder` 三个 `ContextMenuHandlers`）；Explorer
-构建过菜单后会常驻映射该 DLL，覆盖安装时先把被占用的旧文件改名成
-`generalzip_shellext.N.old` 再落新文件，卸载时仍在用的 DLL 被挪到 `%TEMP%`。
+安装向导与主流安装包一致——欢迎 → 许可协议 → 安装目录 → 安装 → 完成——并随 Windows
+显示语言自动切换中 / 英（任意中文显示语言回退简体中文）。许可页是中英双语的协议文本
+（基于 MIT，见 `installer/license/`），exe 内嵌版本信息，安装后登记「程序和功能」
+（名称 / 发布者 / 图标 / 大小 / 卸载入口 / 安装日期）。安装前自动关闭正在运行的
+GeneralZip 窗口，并检查 64 位 + Windows 10 及以上。
+
+静默安装 / 卸载：`GeneralZip-Setup-<版本>.exe /S`、
+`"C:\Program Files\GeneralZip\Uninstall.exe" /S`。指定安装目录（必须是最后一个参数，
+含空格也不加引号）：`/D=C:\我的工具`。
+
+右键菜单的注册 / 清理与 7-Zip 一样直接写注册表（CLSID / Approved /
+`*`·`Directory`·`Folder` 三个 `ContextMenuHandlers`）——安装器是 32 位进程，`RegDLL`
+加载不了 x64 的扩展 DLL。Explorer 构建过菜单后会常驻映射该 DLL，覆盖安装时先把被占用
+的旧文件改名成 `generalzip_shellext.N.old` 再落新文件，卸载时仍在用的 DLL 被挪到
+`%TEMP%`。推送 `v*` 标签的 Release 流水线会用 release 的 win-x64 原生核心制作 Setup exe，
+与 NuGet 包一起挂到 GitHub Release；CI 另在干净的 runner 上做静默安装 / 卸载往返冒烟。
 
 ## 快速开始
 
@@ -264,7 +275,7 @@ src/GeneralZip.Cli/       gz 命令行工具（dotnet tool）
 native/generalzip-native/ Rust cdylib：7z/bzip2/xz/zstd/lz4 编解码（C ABI）
 native/dlltool-shim-rs/   windows-gnu raw-dylib 构建辅助
 native/generalzip-shellext/ Rust cdylib：Explorer 右键菜单 COM 扩展（IShellExtInit + IContextMenu）
-installer/                GeneralPack 打包定义（.gpack + 一键构建脚本，含右键菜单注册钩子）
+installer/                Windows NSIS 安装包（中英双语许可页）+ 一键构建脚本，含右键菜单注册
 tests/                    207+ 个托管测试 + 53 个原生集成测试：标准向量、互操作 oracle、事件、
                           fixtures、健壮性、格式边界
 samples/                  示例 + 示例归档（fixtures）
