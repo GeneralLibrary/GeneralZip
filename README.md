@@ -38,6 +38,52 @@ Targets `netstandard2.0` and `net8.0`.
 > your platform, 7z/RAR and the native codecs degrade gracefully; everything else keeps
 > working.
 
+## Windows Installer & Context Menu
+
+`GeneralZip.Shell` adds a GUI desktop integration for Windows: after installation,
+right-click any file or folder and open the "GeneralZip" submenu (classic menu; on
+Windows 11 it lives under "Show more options") to compress or extract. The submenu is
+built at run time inside Explorer by `generalzip_shellext.dll`, a COM shell extension
+written in Rust (`IShellExtInit` + `IContextMenu`, the same model 7-Zip uses): archives
+get the extract entries, other files / folders get the compress entry, and a multi-selection
+only gets extract entries when every selected item is an archive. Clicking an entry
+launches `GeneralZip.Shell.exe` from the same directory (`--compress` / `--extract` / `--browse`).
+
+- **添加到压缩包 (Add to archive)** — 7-Zip style dialog (format / level / method /
+  threads / volume / append mode / delete-source-after / password encryption), then a
+  cancellable progress window.
+- **解压到当前文件夹 / 解压到同名文件夹 (Extract here / to named folder)** — direct
+  actions; encrypted archives prompt for a password, conflicting targets raise an
+  overwrite dialog (Yes / No / Yes to all / No to all / Cancel).
+- **解压文件 (Extract files)** — dialog-driven extraction (destination, overwrite
+  policy, preset password).
+- **查看压缩包 (Browse archive)** — entry-list window (name / size / compressed /
+  mtime / encryption badge); tick any entries and extract them to a chosen folder.
+- Multi-select of files and archives is passed in one invocation
+  (`IDataObject::CF_HDROP`).
+
+Build and package:
+
+```
+powershell -ExecutionPolicy Bypass -File installer\make-installer.ps1
+```
+
+The script checks the native core, runs `cargo build` for the shell extension
+(`native/generalzip-shellext`), publishes the Shell, copies both native DLLs into
+`installer\publish` and syncs `.gpack`. Then open `installer\GeneralZip.gpack` in
+[GeneralPack](https://github.com/GeneralLibrary/GeneralPack) and press
+「制作 (Build)」 to produce `installer\output\GeneralZip-Setup-<version>.exe` (NSIS
+based, perMachine install with an uninstaller). Silent install:
+`GeneralZip-Setup-<version>.exe /S`.
+
+Context-menu registration / cleanup lives in the `.gpack` hooks
+`advanced.beforeInstall` / `afterInstall` / `uninstallHook`. The installer is a 32-bit
+process and cannot `RegDLL` the x64 extension, so it writes the registry directly just
+like 7-Zip does (CLSID / Approved / the three `ContextMenuHandlers` under `*`, `Directory`
+and `Folder`). Explorer keeps the DLL mapped once it has built a menu, so an upgrade
+first renames the in-use file to `generalzip_shellext.N.old` before laying down the new
+one, and the uninstaller moves a still-mapped DLL to `%TEMP%`.
+
 ## Quick Start
 
 ### Compress / extract in one line
@@ -265,8 +311,11 @@ Throughput numbers for all formats (including per-algorithm encryption overhead)
 ```
 src/GeneralZip/           Library (managed core + bundled Rust native core bindings)
 src/GeneralZip.Cli/       gz command line (dotnet tool: `dotnet tool install GeneralZip.Cli`)
+src/GeneralZip.Shell/     Windows context-menu GUI (Avalonia): compress/extract dialogs + progress window
+installer/                GeneralPack packaging definition (.gpack + one-shot build script, incl. context-menu hooks)
 native/generalzip-native/ Rust cdylib: 7z/bzip2/xz/zstd/lz4/brotli codecs (C ABI, streaming)
 native/dlltool-shim-rs/   Build helper for windows-gnu raw-dylib imports
+native/generalzip-shellext/ Rust cdylib: Explorer context-menu COM extension (IShellExtInit + IContextMenu)
 tests/                    207 managed tests + 53 native integration tests: standard vectors, interop
                           oracle, events, fixtures, robustness, format edge cases
 samples/                  Samples + sample archives (fixtures + third-party interop anchors)
