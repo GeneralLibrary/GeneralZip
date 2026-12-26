@@ -1,0 +1,36 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+      自绘窗体的标题栏按钮（客户区延伸、无系统 chrome 后的三键）。
+      尺寸与底色按规范 §6.8 的关闭钮（36×36、r9、底 CloseButton）；
+      关闭键悬停转危险色软底 + 危险色图标（Windows 惯例的红，设计稿未给交互态，按 §7 派生规则取 DangerSoft）。
+      状态图标由宿主切换（最大化/还原两个 Path）。
+    -->
+
+    <ControlTheme x:Key="GeneralZipCaptionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorTextTertiary}" />
+        <Setter Property="Width" Value="30" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="CornerRadius" Value="{DynamicResource GeneralZipRadiusNavIcon}" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorCloseButton}" />
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorText}" />
+        </Style>
+        <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorSurfaceMuted}" />
+        </Style>
+        <Style Selector="^.Close:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorDangerSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorDanger}" />
+        </Style>
+        <Style Selector="^.Close:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GeneralZipColorDangerSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource GeneralZipColorDanger}" />
+        </Style>
+    </ControlTheme>
+</ResourceDictionary>

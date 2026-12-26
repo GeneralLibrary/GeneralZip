@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\GeneralZip\GeneralZip.csproj" />
+    <ProjectReference Include="..\..\src\GeneralZip.Shell\GeneralZip.Shell.csproj" />
   </ItemGroup>
 
 </Project>

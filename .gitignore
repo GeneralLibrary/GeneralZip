@@ -8,6 +8,7 @@ runtimes/
 # Rust
 native/generalzip-native/target/
 native/dlltool-shim-rs/target/
+native/generalzip-shellext/target/
 
 # IDE
 .vs/
@@ -17,6 +18,11 @@ native/dlltool-shim-rs/target/
 # Test artifacts
 TestResults/
 *.trx
+
+# Installer (GeneralPack) work dirs
+installer/publish/
+installer/output/
+shell-crash.log
 
 # Local tooling state
 .mimosa/

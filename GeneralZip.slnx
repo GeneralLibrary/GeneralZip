@@ -7,6 +7,7 @@
   <Folder Name="/src/">
     <Project Path="src/GeneralZip/GeneralZip.csproj" />
     <Project Path="src/GeneralZip.Cli/GeneralZip.Cli.csproj" />
+    <Project Path="src/GeneralZip.Shell/GeneralZip.Shell.csproj" />
   </Folder>
   <Folder Name="/fuzz/">
     <Project Path="fuzz/GeneralZip.Fuzz/GeneralZip.Fuzz.csproj" />

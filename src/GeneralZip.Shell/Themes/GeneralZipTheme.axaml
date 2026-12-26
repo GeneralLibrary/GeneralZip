@@ -1,0 +1,25 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:semi="https://irihi.tech/semi"
+        x:Class="GeneralZip.Shell.Themes.GeneralZipTheme">
+    <!--
+      GeneralZip.Shell 应用主题入口（结构与 GeneralPack.Themes 同构，token 前缀 GeneralZip*）：
+      token + Semi 桥接 + 控件主题在资源区；基座只挂 Semi（Shell 未使用 Ursa 控件）；
+      文字角色类排在基座之后。外壳固定 RequestedThemeVariant="Light"（设计稿只有浅色）。
+    -->
+    <Styles.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="Tokens/_index.axaml" />
+                <ResourceInclude Source="Bridges/Semi.axaml" />
+                <ResourceInclude Source="Controls/_index.axaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- 基座主题：Semi -->
+    <semi:SemiTheme Locale="zh-CN" />
+
+    <!-- 本库的样式类（文本角色）：排在基座之后，同等特异性下优先 -->
+    <StyleInclude Source="Styles/_index.axaml" />
+</Styles>

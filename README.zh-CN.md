@@ -37,6 +37,42 @@ dotnet add package GeneralZip
 > 五个平台的预编译 Rust 原生核心，首次使用时自动探测并加载，**无需任何初始化调用**；
 > 若平台无对应核心，7z/RAR 与原生编解码优雅降级，其余能力不受影响。
 
+## Windows 安装包与右键菜单
+
+`GeneralZip.Shell` 提供带图形界面的 Windows 桌面集成：安装后右键文件 / 文件夹，在
+「GeneralZip」子菜单（经典菜单，Windows 11 中位于「显示更多选项」）里压缩与解压。
+子菜单由与 7-Zip 同构的 COM Shell 扩展 `generalzip_shellext.dll`（Rust，实现
+`IShellExtInit` + `IContextMenu`）在 Explorer 进程内按选中项类型运行时生成：归档文件显示
+解压项，其它文件 / 文件夹显示压缩项，多选时全部为归档才显示解压项；点击后拉起同目录的
+`GeneralZip.Shell.exe`（`--compress` / `--extract` / `--browse`）。
+
+- **添加到压缩包...** —— 7-Zip 风格参数对话框（格式 / 等级 / 方法 / 线程 / 分卷 /
+  追加模式 / 完成后删除源文件 / 密码加密），确定后进入进度窗（可取消）。
+- **解压到当前文件夹 / 解压到同名文件夹** —— 直达执行；加密归档弹密码窗，
+  目标冲突弹覆盖确认（是 / 否 / 全是 / 全否 / 取消）。
+- **解压文件...** —— 先弹参数对话框再解压（目标路径、覆盖方式、预置密码）。
+- **查看压缩包** —— 条目列表窗（名称 / 大小 / 压缩后 / 修改时间 / 加密标记），
+  勾选任意条目解压到指定目录。
+- 多选文件 / 多个归档一次传入（`IDataObject::CF_HDROP`）。
+
+构建与打包：
+
+```
+powershell -ExecutionPolicy Bypass -File installer\make-installer.ps1
+```
+
+脚本依次完成：原生核心检查 → `cargo build` 右键菜单扩展（`native/generalzip-shellext`）→
+Shell 发布 → 复制两个原生 DLL 到 `installer\publish` → 同步 `.gpack`。随后用
+[GeneralPack](https://github.com/GeneralLibrary/GeneralPack) 打开 `installer\GeneralZip.gpack`
+点「制作」，得到 `installer\output\GeneralZip-Setup-<版本>.exe`（NSIS 内核，perMachine
+安装、含卸载器）。静默安装：`GeneralZip-Setup-<版本>.exe /S`。
+
+右键菜单的注册 / 清理由 `.gpack` 的 `advanced.beforeInstall` / `afterInstall` / `uninstallHook`
+钩子完成。安装器是 32 位进程，`RegDLL` 加载不了 x64 的扩展 DLL，所以与 7-Zip 一样直接写
+注册表（CLSID / Approved / `*`·`Directory`·`Folder` 三个 `ContextMenuHandlers`）；Explorer
+构建过菜单后会常驻映射该 DLL，覆盖安装时先把被占用的旧文件改名成
+`generalzip_shellext.N.old` 再落新文件，卸载时仍在用的 DLL 被挪到 `%TEMP%`。
+
 ## 快速开始
 
 ### 一行式压缩 / 解压
@@ -223,9 +259,13 @@ GeneralZip.Encryption.Register(new MyEncryptionProvider());
 
 ```
 src/GeneralZip/           组件库（托管核心 + 内置 Rust 原生核心绑定）
+src/GeneralZip.Shell/     Windows 右键菜单 GUI（Avalonia）：压缩/解压参数对话框 + 进度窗
+src/GeneralZip.Cli/       gz 命令行工具（dotnet tool）
 native/generalzip-native/ Rust cdylib：7z/bzip2/xz/zstd/lz4 编解码（C ABI）
 native/dlltool-shim-rs/   windows-gnu raw-dylib 构建辅助
-tests/                    207 个托管测试 + 53 个原生集成测试：标准向量、互操作 oracle、事件、
+native/generalzip-shellext/ Rust cdylib：Explorer 右键菜单 COM 扩展（IShellExtInit + IContextMenu）
+installer/                GeneralPack 打包定义（.gpack + 一键构建脚本，含右键菜单注册钩子）
+tests/                    207+ 个托管测试 + 53 个原生集成测试：标准向量、互操作 oracle、事件、
                           fixtures、健壮性、格式边界
 samples/                  示例 + 示例归档（fixtures）
 build/                    一键构建脚本

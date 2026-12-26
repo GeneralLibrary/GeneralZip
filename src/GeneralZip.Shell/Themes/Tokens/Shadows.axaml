@@ -1,0 +1,26 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+      阴影 token。格式：X偏移 Y偏移 模糊 扩散 颜色，取自 docs/UI设计规范.md §5。
+      阴影绘制在元素边界之外，所在容器不能裁剪，且四周需留出不小于「模糊 + 偏移」的留白。
+      清空阴影必须写 BoxShadow=none，不能写 {x:Null}（会编译成空字符串，运行期抛异常）。
+    -->
+
+    <!-- 页面级卡片（页头、侧栏、内容区） -->
+    <BoxShadows x:Key="GeneralZipShadowShell">0 8 24 0 #0D3D547A</BoxShadows>
+    <!-- 内容区内的卡片 -->
+    <BoxShadows x:Key="GeneralZipShadowCard">0 5 18 0 #0A3E547A</BoxShadows>
+    <!-- 功能卡片等更轻的层次 -->
+    <BoxShadows x:Key="GeneralZipShadowSubtle">0 4 12 0 #083E547A</BoxShadows>
+    <!-- 主操作按钮 -->
+    <BoxShadows x:Key="GeneralZipShadowPrimaryButton">0 5 12 0 #2B1F69E0</BoxShadows>
+    <!-- 弹窗 -->
+    <BoxShadows x:Key="GeneralZipShadowDialog">0 20 70 0 #331C2B4C</BoxShadows>
+    <!-- 自绘窗体本体（透明窗口内绘制，窗框四周留白 ≥ 偏移+模糊） -->
+    <BoxShadows x:Key="GeneralZipShadowWindow">0 10 30 0 #291C2B4C</BoxShadows>
+    <!-- 选中导航项的主色光晕：偏移+模糊(3+7=10)必须 ≤ 导航项间距 10——过大曾被相邻项不透明底遮挡成直线（z-order 遮挡，非裁剪） -->
+    <BoxShadows x:Key="GeneralZipShadowPrimaryGlow">0 3 7 0.18 #4355FF</BoxShadows>
+    <!-- 页头 Logo 底框 -->
+    <BoxShadows x:Key="GeneralZipShadowLogo">0 7 14 0.20 #4355FF</BoxShadows>
+</ResourceDictionary>

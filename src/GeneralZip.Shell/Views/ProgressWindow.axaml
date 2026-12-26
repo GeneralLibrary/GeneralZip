@@ -1,0 +1,57 @@
+<Window x:Class="GeneralZip.Shell.Views.ProgressWindow"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GeneralZip"
+        Width="688" SizeToContent="Height"
+        MinWidth="588"
+        WindowStartupLocation="CenterScreen"
+        CanResize="False"
+        ExtendClientAreaToDecorationsHint="True"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        TransparencyBackgroundFallback="Transparent"
+        Background="Transparent"
+        FontFamily="{DynamicResource SemiFontFamilyRegular}">
+    <Grid x:Name="RootChrome" Margin="24">
+        <Border x:Name="RootFrame"
+                Background="{DynamicResource GeneralZipColorSurface}"
+                CornerRadius="{DynamicResource GeneralZipRadiusShell}"
+                BoxShadow="{DynamicResource GeneralZipShadowWindow}"
+                Padding="6">
+            <StackPanel Margin="16,4,16,14" Spacing="12">
+
+                <Grid ColumnDefinitions="*,Auto" Margin="4,2,0,0">
+                    <Border Background="Transparent" PointerPressed="OnTitleBarPointerPressed">
+                        <TextBlock x:Name="OperationText" IsHitTestVisible="False"
+                                   FontSize="{DynamicResource GeneralZipFontSizeDialogTitle}"
+                                   FontWeight="{DynamicResource GeneralZipFontWeightBold}"
+                                   Foreground="{DynamicResource GeneralZipColorText}" VerticalAlignment="Center" />
+                    </Border>
+                    <Button Grid.Column="1" Classes="Caption Close" Theme="{StaticResource GeneralZipCaptionButton}" Click="OnCloseClick">
+                        <Path Width="16" Height="16" Stretch="None"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.5" Data="M4,4 L12,12 M12,4 L4,12" />
+                    </Button>
+                </Grid>
+
+                <TextBlock x:Name="ArchiveText" Classes="PageDescription" TextTrimming="CharacterEllipsis" MaxWidth="560" Margin="4,0,0,0" />
+
+                <ProgressBar x:Name="Bar" Height="10" Maximum="100" Minimum="0" IsIndeterminate="True" CornerRadius="5" />
+
+                <TextBlock x:Name="CurrentEntryText" Classes="PageDescription" TextTrimming="CharacterEllipsis" MaxWidth="560" />
+                <TextBlock x:Name="StatsText" Classes="FooterNote" />
+
+                <Border x:Name="FailurePanel" Theme="{StaticResource GeneralZipStatCard}" IsVisible="False">
+                    <ListBox x:Name="FailureList" Height="140" BorderThickness="0" Background="Transparent" />
+                </Border>
+
+                <TextBlock x:Name="StatusText" Classes="SectionTitle" FontSize="{DynamicResource GeneralZipFontSizeBodyLarge}" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource GeneralZipActionSpacing}" Margin="0,4,0,0">
+                    <Button x:Name="CancelButton" Content="取消" Theme="{StaticResource GeneralZipSecondaryButton}" MinWidth="84" Click="OnCancel" />
+                    <Button x:Name="CloseButton" Content="关闭" Theme="{StaticResource GeneralZipPrimaryButton}" MinWidth="84" IsVisible="False" Click="OnClose" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
