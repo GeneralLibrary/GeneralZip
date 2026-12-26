@@ -62,27 +62,42 @@ launches `GeneralZip.Shell.exe` from the same directory (`--compress` / `--extra
 - Multi-select of files and archives is passed in one invocation
   (`IDataObject::CF_HDROP`).
 
-Build and package:
+Build the installer with one command:
 
 ```
 powershell -ExecutionPolicy Bypass -File installer\make-installer.ps1
 ```
 
-The script checks the native core, runs `cargo build` for the shell extension
-(`native/generalzip-shellext`), publishes the Shell, copies both native DLLs into
-`installer\publish` and syncs `.gpack`. Then open `installer\GeneralZip.gpack` in
-[GeneralPack](https://github.com/GeneralLibrary/GeneralPack) and press
-「制作 (Build)」 to produce `installer\output\GeneralZip-Setup-<version>.exe` (NSIS
-based, perMachine install with an uninstaller). Silent install:
-`GeneralZip-Setup-<version>.exe /S`.
+The script checks the native core, builds the shell extension
+(`native/generalzip-shellext`), publishes the Shell as a self-contained single file,
+copies both native DLLs into `installer\publish` and compiles
+`installer\GeneralZip.nsi` with NSIS. NSIS 3.13 is bootstrapped into
+`installer\tools\nsis` on first use (download verified by SHA-256; pass `-NsisPath`
+to use an existing makensis), producing
+`installer\output\GeneralZip-Setup-<version>.exe`.
 
-Context-menu registration / cleanup lives in the `.gpack` hooks
-`advanced.beforeInstall` / `afterInstall` / `uninstallHook`. The installer is a 32-bit
-process and cannot `RegDLL` the x64 extension, so it writes the registry directly just
-like 7-Zip does (CLSID / Approved / the three `ContextMenuHandlers` under `*`, `Directory`
-and `Folder`). Explorer keeps the DLL mapped once it has built a menu, so an upgrade
+The wizard follows the mainstream installer shape — welcome → license agreement →
+install location → install → finish — and switches with the Windows display language
+(English and Simplified Chinese; other Chinese variants fall back to Simplified
+Chinese). The license page carries a bilingual agreement based on the MIT license
+(`installer/license/`), the exe embeds version information, and the app registers
+under "Programs and Features" (display name / publisher / icon / estimated size /
+uninstall entry / install date). Running `GeneralZip.Shell.exe` windows are closed
+before installing, and a 64-bit Windows 10+ check guards the system requirements.
+
+Silent install / uninstall: `GeneralZip-Setup-<version>.exe /S` and
+`"C:\Program Files\GeneralZip\Uninstall.exe" /S`. Custom install directory (must be
+the last argument, unquoted even with spaces): `GeneralZip-Setup-<version>.exe /S /D=C:\my tools`.
+
+Context-menu registration / cleanup is written directly to the registry just like
+7-Zip does (CLSID / Approved / the three `ContextMenuHandlers` under `*`, `Directory`
+and `Folder`) — the installer is a 32-bit process and cannot `RegDLL` the x64
+extension. Explorer keeps the DLL mapped once it has built a menu, so an upgrade
 first renames the in-use file to `generalzip_shellext.N.old` before laying down the new
-one, and the uninstaller moves a still-mapped DLL to `%TEMP%`.
+one, and the uninstaller moves a still-mapped DLL to `%TEMP%`. The Release pipeline
+(tag pushes) builds the Setup exe from the release win-x64 core and attaches it to
+the GitHub Release alongside the NuGet package; CI additionally round-trips a silent
+install / uninstall on a clean runner.
 
 ## Quick Start
 
@@ -312,7 +327,7 @@ Throughput numbers for all formats (including per-algorithm encryption overhead)
 src/GeneralZip/           Library (managed core + bundled Rust native core bindings)
 src/GeneralZip.Cli/       gz command line (dotnet tool: `dotnet tool install GeneralZip.Cli`)
 src/GeneralZip.Shell/     Windows context-menu GUI (Avalonia): compress/extract dialogs + progress window
-installer/                GeneralPack packaging definition (.gpack + one-shot build script, incl. context-menu hooks)
+installer/                Windows NSIS installer (bilingual license page) + one-shot build script, incl. context-menu hooks
 native/generalzip-native/ Rust cdylib: 7z/bzip2/xz/zstd/lz4/brotli codecs (C ABI, streaming)
 native/dlltool-shim-rs/   Build helper for windows-gnu raw-dylib imports
 native/generalzip-shellext/ Rust cdylib: Explorer context-menu COM extension (IShellExtInit + IContextMenu)
