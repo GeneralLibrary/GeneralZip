@@ -12,6 +12,8 @@
 *.slnx text
 *.sh text eol=lf
 *.ps1 text eol=crlf
+# NSIS 安装脚本含中文字符串，必须保持 UTF-8 BOM（BOM 随文件字节保留，不受行尾归一化影响）
+*.nsi text
 
 # 二进制文件（含全部 fixtures 归档）：禁止任何行尾转换
 *.zip -text
